@@ -15,14 +15,24 @@
  * The steps take their side effects (docker, prompt, database, output) as dependencies, so unit
  * tests can check the safety rules and the step order without Docker.
  */
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
 import { loadEnv } from '../shared/env.js';
-import { createDatabase } from './client.js';
 import { describeDatabaseError } from './connection-error.js';
+import {
+  checkDocker,
+  LocalServicesError,
+  lastLine,
+  lines,
+  mappedAddresses,
+  portMismatches,
+  REPO_ROOT,
+  runCommand,
+  waitForPostgres,
+  withDatabase,
+} from './local-services.js';
 import { MANDATORY_SEEDS, seedMandatoryData } from './mandatory-seeds.js';
 import { applyMigrations } from './migrate.js';
 import {
@@ -64,37 +74,10 @@ export interface RebuildOptions {
 }
 
 /** A failure the user can act on; printed as one ✗ line without a stack trace. */
-export class RebuildError extends Error {}
+export class RebuildError extends LocalServicesError {}
 
 const DOCKER_HINT =
   'Docker is not running. Start Docker Desktop (or the Docker service) and run pnpm db:reset again.';
-
-function lines(text: string): string[] {
-  return text
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-}
-
-function lastLine(result: CommandResult): string {
-  return lines(`${result.stderr}\n${result.stdout}`).at(-1) ?? `exit code ${result.code}`;
-}
-
-/** "0.0.0.0:5432" or "[::]:5432" from `docker compose port` -> "localhost:5432". */
-function localAddress(portOutput: string): string | null {
-  const port = lines(portOutput)[0]?.match(/:(\d+)$/)?.[1];
-  return port ? `localhost:${port}` : null;
-}
-
-function urlPort(url: string | undefined, fallback: number): number | null {
-  if (!url) return null;
-  try {
-    const parsed = new URL(url);
-    return Number(parsed.port || fallback);
-  } catch {
-    return null;
-  }
-}
 
 export async function rebuildLocalDatabase(
   options: RebuildOptions,
@@ -119,17 +102,12 @@ export async function rebuildLocalDatabase(
   } catch (error) {
     throw new RebuildError(`${(error as Error).message}. Fix it in .env. Nothing was deleted.`);
   }
-  const [postgresPort, smtpPort, webPort] = hostPorts.map((p) => p.port);
   const target = new URL(options.databaseUrl);
   print(`✓ Target is a local database (${target.hostname}:${target.port || '5432'})`);
 
   // 2. Docker
-  const info = await deps.run('docker', ['info', '--format', '{{.ServerVersion}}']);
-  if (info.code === null) {
-    throw new RebuildError('Docker is not installed or not on PATH. Install Docker Desktop first.');
-  }
-  if (info.code !== 0) throw new RebuildError(DOCKER_HINT);
-  print(`✓ Docker is running (server ${lines(info.stdout)[0] ?? 'unknown'})`);
+  const version = await checkDocker(deps.run, DOCKER_HINT, (m) => new RebuildError(m));
+  print(`✓ Docker is running (server ${version})`);
 
   const config = JSON.parse(
     await docker(['compose', 'config', '--format', 'json'], 'Could not read docker-compose.yml'),
@@ -200,11 +178,8 @@ export async function rebuildLocalDatabase(
   await deps.seedMandatoryData(options.databaseUrl, (name) => print(`✓ Seeded ${name}`));
 
   // 7. Summary: what Docker really maps, falling back to the configured host ports
-  const portOf = async (service: string, port: number) =>
-    localAddress((await deps.run('docker', ['compose', 'port', service, String(port)])).stdout);
-  const postgres = (await portOf('postgres', 5432)) ?? `localhost:${postgresPort}`;
-  const smtp = (await portOf('mailpit', 1025)) ?? `localhost:${smtpPort}`;
-  const web = (await portOf('mailpit', 8025)) ?? `localhost:${webPort}`;
+  const addresses = await mappedAddresses(deps.run, hostPorts);
+  const { postgres, smtp, web } = addresses;
 
   print('');
   print('✓ Done. Local database rebuilt.');
@@ -214,43 +189,13 @@ export async function rebuildLocalDatabase(
   print(`  Seeded        mandatory data only (${MANDATORY_SEEDS.map((s) => s.name).join(', ')})`);
   if (deps.hasRootScript('seed:demo')) print('  Demo accounts run pnpm seed:demo');
 
-  const mismatches = [
-    [postgres, urlPort(options.databaseUrl, 5432), 'DATABASE_URL'],
-    [smtp, options.smtpPort, 'SMTP_PORT'],
-    [web, urlPort(options.mailpitApiUrl, 8025), 'MAILPIT_API_URL'],
-  ] as const;
-  for (const [address, configured, variable] of mismatches) {
-    const actual = Number(address.split(':')[1]);
-    if (configured !== null && actual !== configured) {
-      print(
-        `  ⚠ ${variable} uses port ${configured}, but Docker maps it to ${actual}. Update .env.`,
-      );
-    }
-  }
+  for (const warning of portMismatches(addresses, options)) print(warning);
   return 'rebuilt';
 }
 
 // ---------------------------------------------------------------------------------------------
 // Real dependencies and entry point
 // ---------------------------------------------------------------------------------------------
-
-const REPO_ROOT = path.resolve(import.meta.dirname, '../../../..');
-
-function runCommand(command: string, args: string[]): Promise<CommandResult> {
-  return new Promise((resolve) => {
-    const child = spawn(command, args, { cwd: REPO_ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (chunk) => {
-      stdout += chunk;
-    });
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk;
-    });
-    child.on('error', (error) => resolve({ code: null, stdout, stderr: error.message }));
-    child.on('close', (code) => resolve({ code: code ?? 1, stdout, stderr }));
-  });
-}
 
 async function askInTerminal(question: string): Promise<string | null> {
   if (!process.stdin.isTTY) return null;
@@ -259,38 +204,6 @@ async function askInTerminal(question: string): Promise<string | null> {
     return await rl.question(question);
   } finally {
     rl.close();
-  }
-}
-
-async function waitForPostgres(databaseUrl: string, timeoutMs = 30_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const database = createDatabase(databaseUrl);
-    try {
-      await database.ping();
-      return;
-    } catch (error) {
-      if (Date.now() >= deadline) {
-        throw new RebuildError(
-          `Postgres did not accept connections within ${timeoutMs / 1000} s. ${describeDatabaseError(error, databaseUrl)}`,
-        );
-      }
-    } finally {
-      await database.close();
-    }
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-  }
-}
-
-async function withDatabase(
-  databaseUrl: string,
-  fn: (db: ReturnType<typeof createDatabase>['db']) => Promise<void>,
-): Promise<void> {
-  const database = createDatabase(databaseUrl);
-  try {
-    await fn(database.db);
-  } finally {
-    await database.close();
   }
 }
 
@@ -322,7 +235,7 @@ async function main() {
       probePort: (port) => probePort(port),
       platform: process.platform,
       ask: askInTerminal,
-      waitForPostgres: (url) => waitForPostgres(url),
+      waitForPostgres: (url) => waitForPostgres(url, (m) => new RebuildError(m)),
       applyMigrations: (url) => withDatabase(url, applyMigrations),
       seedMandatoryData: (url, onSeeded) =>
         withDatabase(url, (db) => seedMandatoryData(db, onSeeded)),
@@ -340,7 +253,7 @@ const isEntryPoint =
 if (isEntryPoint) {
   main().catch((error: unknown) => {
     const message =
-      error instanceof RebuildError
+      error instanceof LocalServicesError
         ? error.message
         : describeDatabaseError(error, process.env.DATABASE_URL);
     console.error(`✗ ${message}`);

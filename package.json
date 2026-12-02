@@ -7,8 +7,9 @@
     "node": ">=22.14.0"
   },
   "scripts": {
-    "dev": "turbo run dev --output-logs=new-only",
-    "dev:stream": "turbo run dev --ui=stream --output-logs=new-only",
+    "dev": "pnpm run dev:services && turbo run dev db:studio --continue=always --output-logs=new-only",
+    "dev:stream": "pnpm run dev:services && turbo run dev db:studio --continue=always --ui=stream --output-logs=new-only",
+    "dev:services": "pnpm --filter @alias/api dev:services",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
     "lint:biome": "biome lint .",
@@ -26,6 +27,7 @@
     "db:migrate": "pnpm --filter @alias/api db:migrate",
     "db:reset": "pnpm --filter @alias/api db:reset",
     "db:reset:schema": "pnpm --filter @alias/api db:reset:schema",
+    "db:studio": "pnpm --filter @alias/api db:studio",
     "bootstrap:admin": "pnpm --filter @alias/api bootstrap:admin",
     "dev:doctor": "node scripts/doctor.mjs",
     "agents:sync": "node scripts/sync-agent-config.mjs",

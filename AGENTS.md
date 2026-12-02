@@ -35,11 +35,13 @@ The full plan lives in the "Alias — Product & Engineering Master Plan" doc.
 Use **pnpm** only (never npm or yarn). Node >= 22.14.
 
 ```sh
-docker compose up -d --wait   # Postgres 18 + Mailpit (compose project "alias")
 pnpm install
+pnpm dev                      # dev:services, then web + api + Drizzle Studio, Turborepo terminal UI
+pnpm dev:stream               # the same, plain copyable output
+pnpm dev:services             # port preflight, docker compose up -d --wait (Postgres 18 + Mailpit,
+                              # compose project "alias"), migrations + mandatory seeds; never deletes
 pnpm db:migrate               # apply migrations and the mandatory seed data
-pnpm dev                      # web + api, Turborepo terminal UI
-pnpm dev:stream               # web + api, plain copyable output
+pnpm db:studio                # Drizzle Studio alone (https://local.drizzle.studio)
 pnpm dev:doctor               # check .env, Postgres, Mailpit and free ports
 pnpm lint                     # Biome + architecture boundaries
 pnpm typecheck
