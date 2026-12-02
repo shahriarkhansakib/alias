@@ -72,6 +72,9 @@ isolation for shell commands) with the unsandboxed retry turned off.
   `gh pr merge`, `gh pr ready`, `gh pr review … --approve`, `gh api …merge…`, force-pushes
   (`--force`, `-f`, `--mirror`, `+refspec`), pushes to `main`, `git push --delete`/`-d`/`:branch`,
   `--no-verify` on push and commit, `git rebase`, `git pull --rebase`, `git reset --hard`.
+  For `git commit`, the deny rules match `--no-verify` / `-n` only right after `commit`: a
+  pattern like `git commit * -n*` would also match the commit message text and block ordinary
+  commits. The hook catches the flag in any other position.
 - `hooks.PreToolUse` runs `node "$CLAUDE_PROJECT_DIR/scripts/agent-guard.mjs"` before every Bash
   and PowerShell command. It parses the full command line: chains, `{ }` groups and script blocks,
   `if`/`for`/`while` bodies, subshells, `$(...)`, backticks, heredocs, `bash -c`, `pwsh -Command` /
