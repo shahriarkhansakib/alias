@@ -1,0 +1,42 @@
+name: Bug
+description: Something does not work as it should.
+labels: [bug]
+body:
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      value: |
+        1.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+      description: What happened instead. Paste errors as text (`pnpm dev:stream` gives copyable logs). Never paste secrets or `.env` content.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, browser, Node and pnpm versions, branch or commit, local or preview.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: How we know it is fixed. Agents refuse to start an issue without them.
+      value: |
+        - [ ] The steps above give the expected result
+        - [ ] A test reproduces the bug and now passes
+    validations:
+      required: true

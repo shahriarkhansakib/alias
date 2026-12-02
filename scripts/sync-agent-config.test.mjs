@@ -90,20 +90,6 @@ describe('sync-agent-config', () => {
       expect(check()).toEqual({ status: 0, out: expect.stringContaining('in sync') });
     });
 
-    it('accepts globs as a YAML block list', () => {
-      write('.agents/rules/web.md', globRule('globs:\n  - "apps/web/**"\n  - \'src/{a,b}/**\''));
-      expect(sync().status).toBe(0);
-      expect(read('.claude/rules/web.md')).toMatch(
-        /^---\npaths:\n {2}- "apps\/web\/\*\*"\n {2}- "src\/\{a,b\}\/\*\*"\n---\n/,
-      );
-    });
-
-    it('accepts globs as a YAML flow list', () => {
-      write('.agents/rules/web.md', globRule('globs: ["apps/web/**", apps/api/**]'));
-      expect(sync().status).toBe(0);
-      expect(read('.claude/rules/web.md')).toContain('  - "apps/web/**"\n  - "apps/api/**"\n');
-    });
-
     it('copies a binary skill asset byte for byte', () => {
       write('.agents/skills/demo/assets/logo.png', BINARY);
       expect(sync().status).toBe(0);
@@ -273,7 +259,17 @@ describe('sync-agent-config', () => {
       const result = sync();
       expect(result.status).toBe(1);
       expect(result.out).toContain('`trigger: glob` needs `globs`');
-      expect(result.out).toContain('YAML list');
+      expect(result.out).toContain('comma-separated string');
+    });
+
+    it.each([
+      ['a YAML block list', 'globs:\n  - "apps/web/**"\n  - "apps/api/**"'],
+      ['a YAML flow list', 'globs: ["apps/web/**", apps/api/**]'],
+    ])('rejects globs written as %s, which Antigravity cannot read', (_, globsLine) => {
+      write('.agents/rules/web.md', globRule(globsLine));
+      const result = sync();
+      expect(result.status).toBe(1);
+      expect(result.out).toContain('not a YAML list');
     });
 
     it('rejects an unknown trigger', () => {

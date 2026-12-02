@@ -35,11 +35,6 @@
     "test:scripts": "vitest run --config scripts/vitest.config.mjs",
     "prepare": "husky"
   },
-  "lint-staged": {
-    "*.{ts,tsx,js,jsx,mjs,cjs,json,css}": [
-      "biome check --write --no-errors-on-unmatched"
-    ]
-  },
   "devDependencies": {
     "@alias/config": "workspace:*",
     "@biomejs/biome": "^2.6.8",

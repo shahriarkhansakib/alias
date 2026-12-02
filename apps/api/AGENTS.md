@@ -101,7 +101,8 @@ app and Drizzle Studio (`pnpm db:studio`, which reads `drizzle.config.ts`). See 
   to `.env.example`, and to `globalPassThroughEnv` in `turbo.json` (Turborepo strips variables it
   does not know about).
 - **Logging.** Server code uses the injected `Logger` (pino), not `console.*`; the one-shot CLI
-  scripts (`db/migrate.ts`, `db/reset.ts`, `scripts/bootstrap-admin.ts`) print with `console`. `server.ts`
+  scripts (`db/migrate.ts`, `db/rebuild.ts` for `db:reset`, `db/reset-schema.ts` for
+  `db:reset:schema`, `scripts/bootstrap-admin.ts`) print with `console`. `server.ts`
   pretty-prints only when `NODE_ENV=development` (pino-pretty: one coloured line,
   `HH:MM:ss.l LEVEL [requestId] message {fields}`); production and test print JSON lines.
   `LOG_LEVEL` sets the level. `app.ts` logs every request once on completion with its

@@ -14,9 +14,13 @@ and fails if the generated files are out of date.
 | `.agents/skills/<name>/` | `SKILL.md` plus any files it needs: procedures an agent loads when the task matches (Agent Skills).  |
 | `.agents/claude-code.md` | Claude-Code-only notes, appended to the root `CLAUDE.md`.                                            |
 
-`globs` is either a comma-separated string (`globs: "apps/web/**, packages/ui/**"`) or a YAML list
-(`globs:` followed by `  - "apps/web/**"` lines). Use the list form for patterns containing commas,
-such as `src/{a,b}/**`.
+`globs` must be **one comma-separated string** (`globs: "apps/web/**, packages/ui/**"`). Antigravity
+breaks on a YAML list, so `pnpm agents:sync` rejects the list form. A pattern can therefore not
+contain a comma (no `src/{a,b}/**`); write two patterns instead.
+
+`.claude/agents/` (Claude Code subagents, such as `reviewer.md`) is hand-written, not generated:
+other tools have no subagent equivalent. Keep any checklist a subagent uses in `.agents/` so other
+tools can follow it by hand (the reviewer uses `.agents/skills/task/review-checklist.md`).
 
 The Claude-Code-only file is `claude-code.md`, not `claude.md`: on Windows and macOS file names
 ignore case, so Claude Code would load a `claude.md` as a nested `CLAUDE.md`.
@@ -61,6 +65,29 @@ programs that open files themselves (a Node or Python script), the same command 
 Claude Code was started in. Permission rules match command text; they are not a security boundary.
 If we need real enforcement later, the answer is Claude Code's sandbox (OS-level file and network
 isolation for shell commands) with the unsandboxed retry turned off.
+
+### Git and GitHub guardrails
+
+- `deny`: Bash and PowerShell prefix rules for the hard rules in the root `AGENTS.md`:
+  `gh pr merge`, `gh pr ready`, `gh pr review … --approve`, `gh api …merge…`, force-pushes
+  (`--force`, `-f`, `--mirror`, `+refspec`), pushes to `main`, `git push --delete`/`-d`/`:branch`,
+  `--no-verify` on push and commit, `git rebase`, `git pull --rebase`, `git reset --hard`.
+- `hooks.PreToolUse` runs `node "$CLAUDE_PROJECT_DIR/scripts/agent-guard.mjs"` before every Bash
+  and PowerShell command. It parses the full command line (chains, subshells, `$(...)`, backticks,
+  heredocs, `bash -c`, `pwsh -Command`/`-EncodedCommand`, `eval`, `iex`, `git -C`, reordered or
+  abbreviated flags) and exits 2 with the reason for anything forbidden, including what the deny
+  rules cannot express: a bare `git push` while on `main`, `gh api` paths ending in `/merge`,
+  `/merges` or `/ready_for_review` with any method, approving reviews through the API or GraphQL,
+  and `git -c core.hooksPath=…`. A command that mentions git or gh but cannot be parsed is
+  **blocked** (fail closed); a malformed hook payload is allowed with a warning. Tests:
+  `scripts/agent-guard.test.mjs`.
+- Checked on Windows 11 in the Claude Code desktop app: `$CLAUDE_PROJECT_DIR` resolves in the
+  hook shell, and the hook blocks commands from both the Bash and the PowerShell tool.
+
+Both layers are a **best-effort speed bump**. A git alias (`git config alias.p "push --force"`),
+a `gh` alias, a script file, or a variable holding the branch name gets around them. **The real
+enforcement is GitHub's `protect-main` ruleset** (PR required, `verify` must pass, squash only,
+linear history, no force push, no deletion, no bypass).
 
 ## What each tool reads
 

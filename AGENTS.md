@@ -73,8 +73,8 @@ and report the results honestly — including failures.
    change, approach, tests), and get it approved before editing.
 2. **Read the nearest `AGENTS.md`.** Before editing files in a folder, read the `AGENTS.md` closest
    to that folder (e.g. `apps/api/AGENTS.md`). It overrides this file for that area.
-3. **One commit per task.** A task is one prompt from the owner, however many items it lists
-   (see Git).
+3. **Work only from an issue.** Every change starts from a GitHub issue and ends as a draft pull
+   request into `main` (see Git). The `task` skill runs the whole loop.
 4. **Keep docs true.** If your change alters what a module does or how, update that module's
    `AGENTS.md` in the same pull request. Record significant decisions as an ADR (`write-adr` skill).
 5. **Never invent.** Do not invent APIs, env vars, table names or library features. Check the code
@@ -125,18 +125,31 @@ are next changed. API unit tests (`*.unit.test.ts`) sit next to the code; API in
 
 ## Git
 
-- All Phase 0 work is committed on the long-lived branch `phase-zero`.
-- **One commit per task**: one commit for each prompt the owner gives, not one per item in it.
-  Work-in-progress commits are fine locally, but squash them into a single commit before pushing.
-- That commit passes `pnpm format:check`, `pnpm lint`, `pnpm typecheck` and the tests relevant to
-  it. Its subject is a conventional commit message (`feat(intake): add message history
-  endpoint`); its body lists every change the task made.
-- Never rewrite, squash or amend commits that are already pushed; squash only local commits.
-- There is one draft pull request from `phase-zero` into `main`. Every pushed commit is reviewed.
-- Agents may push to `phase-zero` only after the checks pass and after confirming the diff contains
-  no secrets and no `.env` content (`pre-pr-check` skill).
-- Agents never push to `main`, never force-push, never rewrite pushed history, and never merge
-  pull requests. Only the owner merges.
+Trunk-based: `main` is the only long-lived branch. Every change flows
+**issue → branch → draft PR into `main` → CI `verify` → review → squash merge (by the owner only)**.
+Human contributors: see [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+- Work only from an issue. Branch from an up-to-date `main`
+  (`git switch main && git pull --ff-only`) as `<type>/<issue>-<slug>`, for example
+  `feat/12-intake-history` or `fix/31-otp-resend`.
+- Conventional commits: `<type>(<scope>): <what>` (`feat(intake): add message history endpoint`).
+  Commit freely on the branch; the PR is squash-merged into one commit on `main`.
+- Push the branch and open a **draft** PR into `main` with `Closes #<n>`, filling in the PR
+  template. Run the `pre-pr-check` skill first.
+- When a git hook fails, stop, fix the cause or ask; never skip it.
+
+### Hard rules (agents)
+
+Never merge a PR (including through `gh api`), never approve one, never mark a PR ready for
+review, never push to `main`, never force-push (including `+refspec`), never rebase, never
+`git reset --hard`, never delete remote branches, never skip hooks (`--no-verify`, `-n`), and
+never read `.env*` files other than `.env.example`. Only the owner merges.
+
+Claude Code backs these with `permissions.deny` in `.claude/settings.json` and the
+`scripts/agent-guard.mjs` `PreToolUse` hook. Both are a **best-effort speed bump**, not a security
+boundary: a git alias, a script or a command written another way can get around them. The real
+enforcement is GitHub's `protect-main` ruleset (PR required, `verify` must pass, squash only,
+linear history, no force push, no deletion, no bypass).
 
 ## Security
 
@@ -158,4 +171,9 @@ are next changed. API unit tests (`*.unit.test.ts`) sit next to the code; API in
 | `api-test-suite` | Write or extend tests in happy / edge / error sections |
 | `db-migration` | Change the database schema safely with Drizzle |
 | `write-adr` | Record an architecture decision |
-| `pre-pr-check` | Run the CI steps in order, squash the task into one commit, and confirm it is safe to push to `phase-zero` |
+| `pre-pr-check` | Run the CI steps in order and confirm the branch is safe to push and open as a draft PR |
+| `task` | Take an issue from `gh issue view` to a draft PR: plan, approval, implement, test, review, push |
+
+The `task` skill's review step uses the Claude Code reviewer subagent (`.claude/agents/reviewer.md`)
+where available. Other tools (Antigravity, Cursor, Codex) run the same checklist by hand:
+`.agents/skills/task/review-checklist.md`.

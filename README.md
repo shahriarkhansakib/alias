@@ -2,6 +2,9 @@
 
 Modular-monolith TypeScript foundation built with pnpm workspaces, Turborepo, Next.js 16 (App Router), Hono OpenAPI, Drizzle ORM + PostgreSQL 18, Better Auth, and Mailpit.
 
+**Contributing:** every change goes issue → branch → draft PR into `main` → CI → review → squash
+merge. Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before your first change.
+
 ## Architecture Overview
 
 - `apps/web` — Next.js 16 frontend presentation layer with a same-origin `/api/[...path]` proxy to `apps/api`.

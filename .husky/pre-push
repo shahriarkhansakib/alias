@@ -1,3 +1,5 @@
+pnpm run format:check
+pnpm run agents:check
 pnpm run typecheck
 pnpm run lint:arch
 pnpm run test:unit

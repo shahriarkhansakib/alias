@@ -92,6 +92,7 @@ function unquote(value) {
  *   key: [a, "b"]         key:
  *                           - a
  *                           - "b"
+ * Rule `globs` must still be one comma-separated string: lists are rejected (Antigravity).
  */
 function parseFrontmatter(text, file) {
   const match = text.match(/^---\n([\s\S]*?)\n---(?:\n|$)([\s\S]*)$/);
@@ -128,9 +129,15 @@ function parseFrontmatter(text, file) {
 }
 
 function parseGlobs(value, file) {
-  const globs = Array.isArray(value)
-    ? value.map((g) => g.trim()).filter(Boolean)
-    : typeof value === 'string'
+  // Antigravity breaks on a YAML list, so only the comma-separated string form is allowed.
+  if (Array.isArray(value) && value.length > 0) {
+    throw new Error(
+      `${file}: \`globs\` must be one comma-separated string ` +
+        '(globs: "apps/web/**, packages/ui/**"), not a YAML list: Antigravity cannot read lists.',
+    );
+  }
+  const globs =
+    typeof value === 'string'
       ? value
           .split(',')
           .map((g) => g.trim())
@@ -138,9 +145,8 @@ function parseGlobs(value, file) {
       : [];
   if (globs.length === 0) {
     throw new Error(
-      `${file}: \`trigger: glob\` needs \`globs\`, either a comma-separated string ` +
-        '(globs: "apps/web/**, packages/ui/**") or a YAML list (globs:\\n  - "apps/web/**"). ' +
-        'Use the YAML list form for patterns that contain commas, such as {a,b}.',
+      `${file}: \`trigger: glob\` needs \`globs\` as one comma-separated string ` +
+        '(globs: "apps/web/**, packages/ui/**").',
     );
   }
   return globs;
