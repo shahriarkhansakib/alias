@@ -16,38 +16,12 @@ Modular-monolith TypeScript foundation built with pnpm workspaces, Turborepo, Ne
 
 Requires Node.js >= 22.14, pnpm (the version in `package.json` `packageManager`) and Docker.
 
-1. Start PostgreSQL 18 and Mailpit:
-
-   ```sh
-   docker compose up -d --wait
-   ```
-
-   Alias publishes its services on ports that avoid the usual defaults, so it can run next to
-   other projects' Postgres and Mailpit:
-
-   | Service             | Host port (default) | Set in `.env`       | Must match        |
-   | ------------------- | ------------------- | ------------------- | ----------------- |
-   | Postgres            | 5433                | `POSTGRES_PORT`     | `DATABASE_URL`    |
-   | Mailpit SMTP        | 12025               | `MAILPIT_SMTP_PORT` | `SMTP_PORT`       |
-   | Mailpit web (inbox) | 18025               | `MAILPIT_HTTP_PORT` | `MAILPIT_API_URL` |
-
-   On Windows, Hyper-V / WSL reserve ranges of ports that nothing can use, and the ranges can move
-   after a reboot. If `docker compose up` cannot bind a port, list them with
-   `netsh interface ipv4 show excludedportrange protocol=tcp` and pick a port outside them.
-
-   Mailpit's inbox, where verification and password-reset emails arrive, is at
-   http://localhost:18025 by default. To see the ports Docker really uses:
-
-   ```sh
-   docker compose ps             # PORTS column, e.g. 0.0.0.0:18025->8025/tcp
-   docker compose port mailpit 8025   # just the Mailpit web UI address, e.g. 0.0.0.0:18025
-   ```
-2. Install workspace dependencies:
+1. Install workspace dependencies:
 
    ```sh
    pnpm install
    ```
-3. Create `.env` in the repository root by copying `.env.example`, then fill in the values.
+2. Create `.env` in the repository root by copying `.env.example`, then fill in the values.
    `BETTER_AUTH_SECRET` must be at least 32 random characters. If a required variable is missing
    or invalid, every API command (`dev`, `db:migrate`, `bootstrap:admin`, …) stops with a short
    list of the problems and exits with code 1:
@@ -60,15 +34,24 @@ Requires Node.js >= 22.14, pnpm (the version in `package.json` `packageManager`)
 
    Copy .env.example to .env in the repository root and fill in the values, or set the variables in your shell.
    ```
-4. Apply reviewed forward-only SQL migrations and the mandatory seed data (system roles and
-   permissions):
+3. Start everything with one command:
 
    ```sh
-   pnpm db:migrate
+   pnpm dev
    ```
 
-   To start over from an empty database, see [Starting over](#starting-over-pnpm-dbreset).
-5. Start development servers (web on http://localhost:3000, API on http://localhost:4000).
+   It first runs `pnpm dev:services`, which never deletes anything:
+   - checks that Docker is running and that every host port (see [Ports](#ports-and-the-email-inbox)) is free or already held by
+     Alias's own containers; otherwise it stops before starting anything and says how to fix it
+   - `docker compose up -d --wait`: starts PostgreSQL 18 and Mailpit, or keeps them running
+   - applies pending migrations and the mandatory seed data (system roles and permissions)
+   - prints the addresses Docker uses, and warns if `.env` points the app at other ports
+
+   Then it starts the web app (http://localhost:3000), the API (http://localhost:4000) and
+   [Drizzle Studio](#browsing-the-database-drizzle-studio). If Studio cannot start, for example because
+   another project already uses its port 4983, web and API keep running.
+   `pnpm dev:services` skips Docker and migrations when `DATABASE_URL` is not on this machine.
+
    There are two output modes; both skip replaying cached build logs (`--output-logs=new-only`):
 
    | Command           | Output                                                                                                                                                                    |
@@ -76,9 +59,53 @@ Requires Node.js >= 22.14, pnpm (the version in `package.json` `packageManager`)
    | `pnpm dev`        | Turborepo's terminal UI: one pane per app. Use the arrow keys to pick a pane, `Ctrl+C` to stop everything. Text inside panes is hard to select and copy.                  |
    | `pnpm dev:stream` | Plain lines prefixed with the app name (`@alias/api:dev: …`), all apps interleaved. Easy to copy, search and paste into an issue. Use it when you need to share an error. |
 
-   Without a terminal (CI, piped output) `pnpm dev` also falls back to plain lines.
+   Without a terminal (CI, piped output) `pnpm dev` also falls back to plain lines. `Ctrl+C` stops
+   the apps; the containers keep running (`docker compose stop` stops them).
 
-   If something does not start, run `pnpm dev:doctor` (see below).
+   If something does not start, run `pnpm dev:doctor` (see below). To start over from an empty
+   database, see [Starting over](#starting-over-pnpm-dbreset).
+
+### Ports and the email inbox
+
+Alias publishes its services on ports that avoid the usual defaults, so it can run next to other
+projects' Postgres and Mailpit:
+
+| Service             | Host port (default) | Set in `.env`       | Must match        |
+| ------------------- | ------------------- | ------------------- | ----------------- |
+| Postgres            | 5433                | `POSTGRES_PORT`     | `DATABASE_URL`    |
+| Mailpit SMTP        | 12025               | `MAILPIT_SMTP_PORT` | `SMTP_PORT`       |
+| Mailpit web (inbox) | 18025               | `MAILPIT_HTTP_PORT` | `MAILPIT_API_URL` |
+
+On Windows, Hyper-V / WSL reserve ranges of ports that nothing can use, and the ranges can move
+after a reboot. `pnpm dev` reports a reserved port before starting anything; list the ranges with
+`netsh interface ipv4 show excludedportrange protocol=tcp` and pick a port outside them.
+
+Mailpit's inbox, where verification and password-reset emails arrive, is at
+http://localhost:18025 by default. To see the ports Docker really uses:
+
+```sh
+docker compose ps             # PORTS column, e.g. 0.0.0.0:18025->8025/tcp
+docker compose port mailpit 8025   # just the Mailpit web UI address, e.g. 0.0.0.0:18025
+```
+
+### Browsing the database: Drizzle Studio
+
+`pnpm dev` starts Drizzle Studio; `pnpm db:studio` starts it alone. Open
+https://local.drizzle.studio: the page is served by Drizzle and talks to the Studio server on
+your machine (`localhost:4983`), so your data stays local. If the page cannot connect, allow
+"local network access" ("Apps on device" under Site information in the address bar) for that
+site; Safari and Brave block it by default.
+
+For SQL, use `docker compose exec postgres psql -U alias -d alias` or any Postgres client with
+`DATABASE_URL`.
+
+### Running the steps yourself
+
+```sh
+docker compose up -d --wait   # Postgres 18 + Mailpit
+pnpm db:migrate               # migrations + mandatory seed data
+pnpm dev:services             # both of the above, with the port preflight
+```
 
 ### Checking your setup: `pnpm dev:doctor`
 

@@ -1,10 +1,11 @@
 /**
- * Host-port preflight for pnpm db:reset. Runs before anything is deleted, so a port taken by
- * another project (for example another Mailpit on 12025) stops the reset with nothing changed,
- * instead of failing at `docker compose up` after the volume is already gone.
+ * Host-port preflight for pnpm db:reset and pnpm dev:services. Runs before anything is deleted or
+ * started, so a port taken by another project (for example another Mailpit on 12025) stops the
+ * command with nothing changed, instead of failing at `docker compose up` (for db:reset, after
+ * the volume is already gone).
  *
  * A port is fine when it is free, or when a container of this Compose project publishes it
- * (`docker compose down` frees it). Anything else is a conflict, reported with the container or
+ * (`docker compose down` frees it; `up` keeps it). Anything else is a conflict, reported with the container or
  * a command to find the process, and how to fix it. A port the operating system refuses to open
  * (on Windows, one inside an excluded port range) is reported as reserved: nothing can be
  * stopped to free it, so the fix is another port.
@@ -109,11 +110,15 @@ function changePortHint(hostPort: HostPort): string {
   return `Or set ${hostPort.envKey} in .env to a free port, and change ${hostPort.followKey} to match.`;
 }
 
-/** Checks every host port; never deletes or stops anything. */
+/**
+ * Checks every host port; never deletes or stops anything. `ownHolderNote` ends the line for a
+ * port this project's own container already holds (db:reset frees it; dev:services reuses it).
+ */
 export async function checkHostPorts(
   ports: HostPort[],
   project: string,
   deps: PreflightDeps,
+  ownHolderNote = 'this project; the reset frees it',
 ): Promise<PreflightResult> {
   const ps = await deps.run('docker', ['ps', '--format', PS_FORMAT]);
   if (ps.code !== 0) {
@@ -132,7 +137,7 @@ export async function checkHostPorts(
     const label = `Port ${port} (${service}, ${hostPort.envKey})`;
     const holder = containers.find((c) => c.hostPorts.has(port));
     if (holder && holder.project === project) {
-      lines.push(`✓ ${label} is held by ${holder.name} (this project; the reset frees it)`);
+      lines.push(`✓ ${label} is held by ${holder.name} (${ownHolderNote})`);
     } else if (holder) {
       const owner = holder.project ? `Compose project "${holder.project}"` : 'not Compose';
       problems.push(

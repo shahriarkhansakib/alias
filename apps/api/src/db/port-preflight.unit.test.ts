@@ -50,7 +50,7 @@ async function listenOnFreePort(): Promise<{ port: number; close: () => Promise<
   return { port, close: () => new Promise((resolve) => server.close(() => resolve())) };
 }
 
-describe('host-port preflight (pnpm db:reset)', () => {
+describe('host-port preflight (pnpm db:reset, pnpm dev:services)', () => {
   describe('happy paths', () => {
     it('uses the docker-compose.yml defaults when .env sets no ports', () => {
       expect(PORTS).toEqual([
@@ -106,6 +106,17 @@ describe('host-port preflight (pnpm db:reset)', () => {
           '✓ Port 18025 (Mailpit web, MAILPIT_HTTP_PORT) is held by alias-mailpit-1 (this project; the reset frees it)',
         ],
       });
+    });
+
+    it('ends the own-container line with the note the caller passes (pnpm dev:services)', async () => {
+      const { deps } = fakeDeps({
+        ps: ok(row('alias-postgres-1', '0.0.0.0:5433->5432/tcp', 'alias')),
+        portsInUse: [5433],
+      });
+      const result = await checkHostPorts(PORTS, 'alias', deps, 'this project, already running');
+      expect(result.ok && result.lines[0]).toBe(
+        '✓ Port 5433 (Postgres, POSTGRES_PORT) is held by alias-postgres-1 (this project, already running)',
+      );
     });
 
     it('probePort sees a listening server and a free port', async () => {

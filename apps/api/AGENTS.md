@@ -31,9 +31,15 @@ src/
                          used by E2E); assertSafeLocalReset()
     rebuild.ts           pnpm db:reset: port preflight, docker compose down -v / up, migrate,
                          seed (local only, asks "Type yes", --yes skips)
+    up.ts                pnpm dev:services (first step of pnpm dev): port preflight,
+                         docker compose up -d --wait, migrate, seed; never deletes; skipped when
+                         DATABASE_URL is not local
+    local-services.ts    helpers shared by rebuild.ts and up.ts: Docker check, runCommand,
+                         waitForPostgres, mapped addresses and .env port-mismatch warnings
     port-preflight.ts    readHostPorts() (POSTGRES_PORT, MAILPIT_SMTP_PORT, MAILPIT_HTTP_PORT;
                          defaults 5433 / 12025 / 18025) and checkHostPorts(): every host port is
-                         free or held by this Compose project, before db:reset deletes anything
+                         free or held by this Compose project, before db:reset or dev:services
+                         changes anything
     connection-error.ts  describeDatabaseError(): one readable line for connection failures
   modules/<module>/
     index.ts             the ONLY public entry point of the module
@@ -85,8 +91,9 @@ only modules listed there.
 
 ## Running and logging
 
-Run steps: `docker compose up -d --wait`, copy `.env.example` to `.env` (root), `pnpm db:migrate`,
-`pnpm dev` (API on `API_PORT`, default 4000). See the root `README.md`.
+Run steps: copy `.env.example` to `.env` (root), then `pnpm dev`. It runs `pnpm dev:services`
+(containers, migrations, mandatory seeds) and starts the API on `API_PORT` (default 4000), the web
+app and Drizzle Studio (`pnpm db:studio`, which reads `drizzle.config.ts`). See the root `README.md`.
 
 - **Environment.** `loadEnv()` validates with the Zod schema in `shared/env.ts`. If anything is
   missing or invalid it prints one line per problem (`z.prettifyError`) and a hint to copy
