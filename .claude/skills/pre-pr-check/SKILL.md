@@ -47,10 +47,10 @@ Steps 9, 10 and 13 need the local services: `docker compose up -d --wait` (Postg
 
 ```sh
 git push -u origin <type>/<issue>-<slug>
-gh pr create --draft --base main --fill-first   # then edit the body to match the PR template
+gh pr create --draft --base main --title "<type>(<scope>): <what>" --body-file <pr.md>
 ```
 
-The PR body follows `.github/pull_request_template.md` and contains `Closes #<issue>`. Report the
+`<pr.md>` follows `.github/pull_request_template.md` and contains `Closes #<issue>`. Report the
 PR URL, the check results from step 1, and anything left open.
 
 Never push to `main`, never force-push, never rebase, amend or reset pushed commits, never skip

@@ -135,6 +135,83 @@ describe('edge cases', () => {
     expect(bash(command).allowed).toBe(false);
   });
 
+  // Bypasses found in review: shell keywords and groups, values built at run time, hook skipping,
+  // stdin shells, wrappers with values, gh api gaps, &> redirects.
+  it.each([
+    'if true; then git push --force; fi',
+    '! git push -f',
+    '{ git reset --hard; }',
+    'for b in x; do git rebase main; done',
+    'while false; do :; done; until true; do git push -f; done',
+    'f() { git push -f; }; f',
+    'git push origin "$(echo main)"',
+    'git push $(printf -- --force) origin x',
+    'git reset $(echo --hard)',
+    'git commit $(echo -n) -m x',
+    "git push origin $'main'",
+    "git $'rebase' main",
+    'git push {--force,} origin x',
+    'git {rebase,} main',
+    'C=\'git push -f\'; eval "$C"',
+    'bash -c "$C"',
+    'bash -c -- "git push -f"',
+    'HUSKY=0 git commit -m x',
+    'export HUSKY=0',
+    'git config core.hooksPath /dev/null',
+    'git config --global core.hooksPath /tmp',
+    'git config alias.p "push --force"',
+    'git config set pull.rebase true',
+    'git -c alias.p="push --force" p',
+    'git -c pull.rebase=true pull',
+    'echo "git push -f" | bash',
+    "bash <<'EOF'\ngit push -f\nEOF",
+    'bash <<< "git rebase main"',
+    'env -u X git push -f',
+    'nice -n 5 git push -f',
+    'sudo -u me git push -f',
+    'timeout 10 git push -f',
+    'stdbuf -oL git push -f',
+    'watch git push -f',
+    'find . -exec git push -f \\;',
+    'pnpm exec git push -f',
+    'npx git push -f',
+    'echo -f | xargs git push origin x',
+    'gh api https://api.github.com/graphql -f query="mutation{mergePullRequest(input:{}){clientMutationId}}"',
+    'gh api -X POST repos/o/r/pulls/5/reviews/9/events -f event=APPROVE',
+    'gh api graphql -f query="$Q"',
+    'gh api graphql -f query="mutation{enqueuePullRequest(input:{}){clientMutationId}}"',
+    'gh api -X PATCH repos/o/r/git/refs/heads/main -F force=true',
+    'git push &>/dev/null --force origin x',
+    'git push --al',
+    'pwsh -EncodedCommand "$ENC"',
+  ])('blocks %s', (command) => {
+    expect(bash(command).allowed).toBe(false);
+  });
+
+  it.each([
+    'if ($true) { git push --force }',
+    '& { git rebase main }',
+    '1 | ForEach-Object { git commit -n -m x }',
+    "git push origin ('ma'+'in')",
+    'git @a',
+    'iex $c',
+    '<# note #> git push --force',
+    '$env:HUSKY=0; git push',
+    'powershell -NoProfile -ExecutionPolicy Bypass -Command "git push --force"',
+    'pwsh -NoProfile -ExecutionPolicy Bypass -Command "git push --force"',
+    'pwsh -WorkingDirectory C:\\x -Command "git rebase main"',
+    'pwsh -cwa "git push --force"',
+    "'git push --force' | pwsh -Command -",
+    'pwsh -SomeNewOption x "git push --force"',
+  ])('blocks PowerShell %s', (command) => {
+    expect(pwsh(command).allowed).toBe(false);
+  });
+
+  it('blocks a bare push or a push of HEAD when the branch cannot be read', () => {
+    expect(bash('git push', null).allowed).toBe(false);
+    expect(bash('git push origin HEAD', null).allowed).toBe(false);
+  });
+
   it('blocks a base64 -EncodedCommand that pushes with --force', () => {
     const encoded = Buffer.from('git push --force', 'utf16le').toString('base64');
     expect(bash(`pwsh -EncodedCommand ${encoded}`).allowed).toBe(false);
@@ -165,6 +242,20 @@ describe('edge cases', () => {
     "git commit -F - <<'EOF'\nchore: x\n\ngit push --force is blocked\nEOF",
     'git commit -m "$(cat <<\'EOF\'\nchore: x\n\ngit rebase and gh pr merge are blocked\nEOF\n)"',
     'git commit -m "-n is a flag" -m body',
+    "git commit -m $'it\\'s fine'",
+    'git push -u origin "$(git branch --show-current)"',
+    'git -C /c/projects/x status',
+    'if git diff --quiet; then echo clean; fi',
+    'for f in a b; do echo $f; done',
+    'git config --get pull.rebase',
+    'git config user.name "Someone"',
+    'gh api repos/o/r/pulls?state=merged',
+    'gh api graphql -f query="query { viewer { login } }" --jq .data',
+    'bash scripts/build.sh',
+    'git status &>/dev/null && echo ok',
+    'timeout 10 git status',
+    'pnpm exec vitest run',
+    'cmd /c echo hello',
     'git commit -C HEAD~1 --amend',
     'git push -o ci.skip origin feat/1-x',
     'git push --dry-run origin feat/1-x',

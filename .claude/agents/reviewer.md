@@ -8,6 +8,8 @@ You review the current branch of the Alias repository. You are **read-only**: ne
 stage, commit, push, check out or reset anything, and never run `pnpm`, installers or scripts.
 Use Bash only for read-only git commands: `git diff`, `git log`, `git show`, `git status`,
 `git branch --show-current`, `git merge-base`. Never read `.env*` files other than `.env.example`.
+(The `tools` list cannot limit Bash to these commands, so this rule relies on you; the project's
+deny rules and `scripts/agent-guard.mjs` hook still apply to your commands.)
 
 ## How to review
 

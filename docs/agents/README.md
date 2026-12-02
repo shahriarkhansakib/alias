@@ -73,19 +73,30 @@ isolation for shell commands) with the unsandboxed retry turned off.
   (`--force`, `-f`, `--mirror`, `+refspec`), pushes to `main`, `git push --delete`/`-d`/`:branch`,
   `--no-verify` on push and commit, `git rebase`, `git pull --rebase`, `git reset --hard`.
 - `hooks.PreToolUse` runs `node "$CLAUDE_PROJECT_DIR/scripts/agent-guard.mjs"` before every Bash
-  and PowerShell command. It parses the full command line (chains, subshells, `$(...)`, backticks,
-  heredocs, `bash -c`, `pwsh -Command`/`-EncodedCommand`, `eval`, `iex`, `git -C`, reordered or
-  abbreviated flags) and exits 2 with the reason for anything forbidden, including what the deny
-  rules cannot express: a bare `git push` while on `main`, `gh api` paths ending in `/merge`,
-  `/merges` or `/ready_for_review` with any method, approving reviews through the API or GraphQL,
-  and `git -c core.hooksPath=…`. A command that mentions git or gh but cannot be parsed is
-  **blocked** (fail closed); a malformed hook payload is allowed with a warning. Tests:
+  and PowerShell command. It parses the full command line: chains, `{ }` groups and script blocks,
+  `if`/`for`/`while` bodies, subshells, `$(...)`, backticks, heredocs, `bash -c`, `pwsh -Command` /
+  `-EncodedCommand` (with any other pwsh options), `eval`, `iex`, wrappers (`sudo`, `env`, `nice`,
+  `timeout`, `stdbuf`, `watch`, `pnpm exec`, `npx`), `git -C`, reordered or abbreviated flags. It
+  exits 2 with the reason for anything forbidden, including what the deny rules cannot express: a
+  bare `git push` while on `main`, `gh api` paths ending in `/merge`, `/merges` or
+  `/ready_for_review` with any method, approving reviews through the REST API or GraphQL,
+  `HUSKY=0`, and `git config` / `git -c` for `core.hooksPath`, `alias.*`, `pull.rebase` and push
+  settings.
+- **Fail closed:** it blocks a git or gh command that cannot be parsed, or whose options or
+  refspecs are only known at run time (`git push origin "$BRANCH"`, `$(...)`, brace expansion,
+  `$'…'`, PowerShell `@splat` or `(expression)`). The one exception is the refspec
+  `"$(git branch --show-current)"`. It also blocks `eval`, `bash -c` and `iex` with a run-time
+  payload, a shell that reads git or gh commands from stdin, and `xargs` or `find -exec` running
+  git or gh. A bare push is blocked when the current branch cannot be read.
+- **Fail open:** a malformed hook payload is allowed with a warning. Tests:
   `scripts/agent-guard.test.mjs`.
 - Checked on Windows 11 in the Claude Code desktop app: `$CLAUDE_PROJECT_DIR` resolves in the
   hook shell, and the hook blocks commands from both the Bash and the PowerShell tool.
 
-Both layers are a **best-effort speed bump**. A git alias (`git config alias.p "push --force"`),
-a `gh` alias, a script file, or a variable holding the branch name gets around them. **The real
+Both layers are a **best-effort speed bump**. Known gaps: a git or gh alias that already exists,
+a script file (`bash deploy.sh`, `pwsh -File x.ps1`, `node x.js`) that runs git itself, `cd` into
+another repository before a bare `git push` (the branch is read from the session's folder), and
+`push.default` or `remote.<name>.push` settings that were set before the session. **The real
 enforcement is GitHub's `protect-main` ruleset** (PR required, `verify` must pass, squash only,
 linear history, no force push, no deletion, no bypass).
 

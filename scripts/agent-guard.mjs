@@ -3,22 +3,27 @@
  * agent-guard: a Claude Code `PreToolUse` hook for the Bash and PowerShell tools.
  *
  * It is the second layer behind `permissions.deny` in `.claude/settings.json`: it parses the
- * whole command line (chains, pipes, subshells, `$(...)`, backticks, `bash -c`, `pwsh -Command`,
- * `eval`, heredocs) and blocks the hard rules from the root AGENTS.md (Git -> Hard rules):
+ * whole command line (chains, pipes, groups, `if`/`for` blocks, subshells, `$(...)`, backticks,
+ * heredocs, `bash -c`, `pwsh -Command`, `eval`, `iex`, wrappers such as `sudo` or `timeout`)
+ * and blocks the hard rules from the root AGENTS.md (Git -> Hard rules):
  *
  *   git push --force / -f / --force-with-lease / +refspec / --mirror / --all
  *   git push to main (explicit refspec, HEAD:main, or a bare push while on main)
- *   git push --delete / -d / :branch / --prune, gh api DELETE .../git/refs/...
- *   git push --no-verify, git commit --no-verify / -n, git -c core.hooksPath=...
+ *   git push --delete / -d / :branch / --prune, gh api DELETE or PATCH .../git/refs/...
+ *   git push --no-verify, git commit --no-verify / -n, core.hooksPath, HUSKY=0
  *   git rebase, git pull --rebase, git reset --hard
+ *   git config / git -c for core.hooksPath, alias.*, pull.rebase and push settings
  *   gh pr merge, gh pr ready, gh pr review --approve
- *   gh api .../merge, .../merges, .../ready_for_review, approving reviews, graphql merge mutations
+ *   gh api .../merge, .../merges, .../ready_for_review, approving reviews, graphql mutations
  *
- * Fail closed: a command that mentions git or gh but cannot be parsed reliably is blocked.
+ * Fail closed: a git or gh command that cannot be checked (unparseable, or whose options or
+ * refspecs are built at run time) is blocked, and so is a shell that reads its script from
+ * stdin, `eval`, `bash -c` or `iex` with a run-time payload, or `xargs` feeding git or gh.
  * Fail open: a malformed hook payload is allowed, with a warning on stderr.
  *
- * It is a best-effort speed bump, not a security boundary (a git alias or a script gets around
- * it). GitHub's protect-main ruleset is the real enforcement.
+ * It is a best-effort speed bump, not a security boundary (a git alias set up earlier, a script
+ * file, or a program that runs git itself gets around it). GitHub's protect-main ruleset is the
+ * real enforcement.
  *
  * Exit codes (Claude Code hook protocol): 0 allow, 2 block (stderr is shown to the agent).
  * Tests: scripts/agent-guard.test.mjs (`pnpm test:scripts`).
@@ -33,11 +38,13 @@ const MAX_DEPTH = 5;
 class ParseError extends Error {}
 
 const mentionsGitOrGh = (text) => MENTIONS_GIT_OR_GH.test(text);
+const joinText = (words) => words.map((w) => w.text).join(' ');
 
 // ---------------------------------------------------------------------------------------------
 // Tokenizer: turns a bash or PowerShell command line into simple commands (arrays of words).
-// A word is { text, dynamic }: `dynamic` means it contains a $variable or a substitution.
-// Commands inside $(...) and backticks are added to the same list.
+// A word is { text, dynamic }: `dynamic` means its value is only known at run time ($variable,
+// substitution, brace expansion, ANSI-C quoting, PowerShell splatting or expression).
+// Commands inside $(...), backticks and PowerShell (...) are added to the same list.
 // ---------------------------------------------------------------------------------------------
 
 class Parser {
@@ -78,9 +85,18 @@ class Parser {
       words = [];
       skipNext = false;
     };
+    const substitution = () => {
+      const w = cur();
+      const start = this.i;
+      this.i++;
+      this.parseList(true);
+      w.text += src.slice(start, this.i);
+      w.dynamic = true;
+    };
 
     while (this.i < src.length) {
       const c = src[this.i];
+      const next = src[this.i + 1] ?? '';
       if (c === '\n') {
         endCommand();
         this.i++;
@@ -88,20 +104,36 @@ class Parser {
       } else if (c === ' ' || c === '\t' || c === '\r') {
         endWord();
         this.i++;
+      } else if (!ps && c === '&' && next === '>') {
+        // &> and &>> redirect stdout and stderr; they do not end the command
+        endWord();
+        this.i += src[this.i + 2] === '>' ? 3 : 2;
+        skipNext = true;
       } else if (c === ';' || c === '|' || c === '&') {
         endCommand();
         this.i++;
       } else if (c === '(') {
-        endCommand();
-        depth++;
-        this.i++;
+        if (ps && (word || words.length)) {
+          substitution(); // a PowerShell expression in argument position
+        } else {
+          endCommand();
+          depth++;
+          this.i++;
+        }
       } else if (c === ')') {
         endCommand();
         this.i++;
         if (depth > 0) depth--;
         else if (nested) return;
+      } else if (c === '{' || c === '}') {
+        this.readBrace(c, word, cur, endCommand);
       } else if (c === '#' && !word) {
         while (this.i < src.length && src[this.i] !== '\n') this.i++;
+      } else if (ps && c === '<' && next === '#') {
+        const end = src.indexOf('#>', this.i + 2);
+        if (end === -1) throw new ParseError('unterminated <# comment');
+        endWord();
+        this.i = end + 2;
       } else if (c === '<' || c === '>') {
         if (word && /^\d+$/.test(word.text))
           word = null; // a file descriptor such as 2>
@@ -123,22 +155,26 @@ class Parser {
             skipNext = true;
           }
         }
-      } else if (ps && c === '@' && (src[this.i + 1] === "'" || src[this.i + 1] === '"')) {
+      } else if (ps && c === '@' && (next === "'" || next === '"')) {
         this.readHereString(cur());
+      } else if (ps && c === '@' && /[A-Za-z_]/.test(next)) {
+        cur().dynamic = true; // splatting: @args
+        cur().text += c;
+        this.i++;
       } else if (c === "'") {
         this.readSingleQuoted(cur());
       } else if (c === '"') {
         this.readDoubleQuoted(cur());
       } else if (!ps && c === '\\') {
-        if (src[this.i + 1] !== '\n') cur().text += src[this.i + 1] ?? '';
+        if (next !== '\n') cur().text += next;
         this.i += 2;
       } else if (ps && c === '`') {
-        if (src[this.i + 1] !== '\n') cur().text += src[this.i + 1] ?? '';
+        if (next !== '\n') cur().text += next;
         this.i += 2;
       } else if (!ps && c === '`') {
         this.readBackticks(cur());
-      } else if (c === '$' && this.readDollar(cur())) {
-        // substitution handled
+      } else if (c === '$' && this.readDollar(cur(), false)) {
+        // substitution or ANSI-C string handled
       } else {
         cur().text += c;
         this.i++;
@@ -146,6 +182,42 @@ class Parser {
     }
     endCommand();
     if (nested) throw new ParseError('unterminated $(');
+  }
+
+  /** `{` and `}`: command groups and script blocks, or brace expansion inside a bash word. */
+  readBrace(c, word, cur, endCommand) {
+    const { src, ps } = this;
+    const next = src[this.i + 1] ?? '';
+    if (ps) {
+      const opening = c === '{';
+      const inWord = word && (opening ? /[$@]$/.test(word.text) : unbalanced(word.text));
+      if (inWord) {
+        cur().text += c;
+      } else {
+        endCommand(); // a script block boundary
+      }
+      this.i++;
+      return;
+    }
+    if (c === '}') {
+      if (word) cur().text += c;
+      else endCommand();
+      this.i++;
+      return;
+    }
+    if (!word && (next === '' || /\s/.test(next))) {
+      endCommand(); // a { ...; } group
+      this.i++;
+      return;
+    }
+    // Brace expansion ({a,b} or {1..3}) produces words only known at run time.
+    const close = src.slice(this.i).search(/[}\s]/);
+    const inner = close === -1 ? '' : src.slice(this.i + 1, this.i + close);
+    if (src[this.i + close] === '}' && (inner.includes(',') || inner.includes('..'))) {
+      cur().dynamic = true;
+    }
+    cur().text += c;
+    this.i++;
   }
 
   readSingleQuoted(w) {
@@ -188,22 +260,47 @@ class Parser {
         this.i += 2;
       } else if (!ps && d === '`') {
         this.readBackticks(w);
-      } else if (!(d === '$' && this.readDollar(w))) {
+      } else if (!(d === '$' && this.readDollar(w, true))) {
         w.text += d;
         this.i++;
       }
     }
   }
 
-  /** At `$`. Returns true when it consumed a `$(...)` substitution. */
-  readDollar(w) {
-    const next = this.src[this.i + 1] ?? '';
+  /** At `$`. Returns true when it consumed a `$(...)` substitution or a `$'...'` string. */
+  readDollar(w, inDoubleQuotes) {
+    const { src } = this;
+    const next = src[this.i + 1] ?? '';
     if (next === '(') {
       const start = this.i;
       this.i += 2;
       this.parseList(true);
-      w.text += this.src.slice(start, this.i);
+      w.text += src.slice(start, this.i);
       w.dynamic = true;
+      return true;
+    }
+    if (!this.ps && !inDoubleQuotes && next === "'") {
+      // ANSI-C quoting: $'...' with backslash escapes
+      let j = this.i + 2;
+      let text = '';
+      while (j < src.length && src[j] !== "'") {
+        if (src[j] === '\\') {
+          text += src[j + 1] ?? '';
+          j += 2;
+        } else {
+          text += src[j];
+          j++;
+        }
+      }
+      if (j >= src.length) throw new ParseError("unterminated $'");
+      w.text += text;
+      w.dynamic = true;
+      this.i = j + 1;
+      return true;
+    }
+    if (!this.ps && !inDoubleQuotes && next === '"') {
+      w.dynamic = true; // $"..." locale translation
+      this.i++;
       return true;
     }
     if (/[A-Za-z_{?@*#$!0-9]/.test(next)) w.dynamic = true;
@@ -258,30 +355,86 @@ class Parser {
   }
 }
 
+/** True when a word has more `{` than `}`, so a following `}` belongs to it. */
+function unbalanced(text) {
+  let n = 0;
+  for (const ch of text) n += ch === '{' ? 1 : ch === '}' ? -1 : 0;
+  return n > 0;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Rules
 // ---------------------------------------------------------------------------------------------
 
 const FORCE = 'force-pushing is forbidden';
 const DELETE_REMOTE = 'deleting remote branches is forbidden';
-const NO_VERIFY = 'skipping git hooks (--no-verify) is forbidden; if a hook fails, stop and ask';
+const NO_VERIFY =
+  'skipping git hooks (--no-verify, -n, HUSKY=0, core.hooksPath) is forbidden; if a hook fails, stop and ask';
 const PUSH_MAIN = 'pushing to main is forbidden; push your issue branch and open a PR';
+const REBASE =
+  '`git rebase` and `git pull --rebase` are forbidden; merge main into your branch instead';
+const RUNTIME = 'cannot be checked because part of it is only known at run time';
 
-/** True when `name` is `full` or an abbreviation of it git accepts (at least `min` chars). */
+/** True when `name` is `full` or an abbreviation of it (at least `min` chars). */
 const abbrev = (name, full, min) => name.length >= min && full.startsWith(name);
 
-const WRAPPERS = new Set([
-  'sudo',
-  'doas',
-  'env',
-  'command',
-  'builtin',
-  'exec',
-  'time',
-  'nice',
-  'nohup',
-  'xargs',
+/** Shell keywords and group markers that can precede a command. */
+const KEYWORDS = new Set([
+  '!',
+  'if',
+  'then',
+  'else',
+  'elif',
+  'fi',
+  'do',
+  'done',
+  'while',
+  'until',
+  'for',
+  'case',
+  'esac',
+  'select',
+  'function',
+  'elseif',
+  'foreach',
+  'switch',
+  'try',
+  'catch',
+  'finally',
 ]);
+
+/** Commands that run the rest of their arguments as a command, with their value options. */
+const WRAPPERS = new Map([
+  ['sudo', ['-u', '-g', '-C', '-D', '-h', '-p', '-U', '-r', '-t', '-T', '-R', '--user', '--group']],
+  ['doas', ['-u', '-C']],
+  ['env', ['-u', '-C', '--unset', '--chdir']],
+  ['command', []],
+  ['builtin', []],
+  ['exec', ['-a']],
+  ['time', ['-f', '-o']],
+  ['nice', ['-n', '--adjustment']],
+  ['nohup', []],
+  ['timeout', ['-s', '-k', '--signal', '--kill-after']],
+  ['stdbuf', ['-i', '-o', '-e']],
+  ['xargs', ['-I', '-L', '-n', '-P', '-s', '-d', '-E', '-a']],
+  ['npx', ['-p', '--package']],
+  ['pnpx', []],
+  ['bunx', []],
+]);
+/** Wrappers whose first non-option argument is not the command (timeout's duration). */
+const WRAPPER_POSITIONALS = new Map([['timeout', 1]]);
+
+const FORBIDDEN_CONFIG = [
+  [/^core\.hookspath$/i, NO_VERIFY],
+  [/^alias\./i, 'defining git aliases is forbidden (they can hide forbidden commands)'],
+  [/^(pull\.rebase|branch\..+\.rebase|rebase\.autosquash)$/i, REBASE],
+  [
+    /^(push\.default|remote\..+\.push|remote\..+\.mirror)$/i,
+    'changing what git push sends is forbidden',
+  ],
+];
+
+const configKeyReason = (key) => FORBIDDEN_CONFIG.find(([re]) => re.test(key))?.[1] ?? null;
 
 function commandName(word) {
   const base = word.text.replace(/\\/g, '/').split('/').pop().toLowerCase();
@@ -289,25 +442,58 @@ function commandName(word) {
 }
 
 function analyzeCommand(words, ctx) {
+  if (words.some((w) => /^HUSKY=0?$/.test(w.text) || /env:HUSKY/i.test(w.text))) {
+    return `${NO_VERIFY} (HUSKY=0 turns the git hooks off)`;
+  }
   let i = 0;
-  while (i < words.length) {
-    if (/^[A-Za-z_]\w*=/.test(words[i].text)) {
+  let viaXargs = false;
+  for (;;) {
+    while (i < words.length && /^[A-Za-z_]\w*=/.test(words[i].text)) i++;
+    if (i >= words.length) return null;
+    const name = commandName(words[i]);
+    if (KEYWORDS.has(name) || words[i].text === '{' || words[i].text === '}') {
       i++;
-    } else if (WRAPPERS.has(commandName(words[i]))) {
-      i++;
-      while (i < words.length && /^(-|[A-Za-z_]\w*=)/.test(words[i].text)) i++;
-    } else {
+      continue;
+    }
+    if (name === 'pnpm' || name === 'yarn' || name === 'bun') {
+      if (['exec', 'dlx', 'x'].includes(words[i + 1]?.text)) {
+        i += 2;
+        while (i < words.length && words[i].text.startsWith('-')) i++;
+        continue;
+      }
       break;
     }
+    if (!WRAPPERS.has(name)) break;
+    const valued = WRAPPERS.get(name);
+    if (name === 'xargs') viaXargs = true;
+    let skip = WRAPPER_POSITIONALS.get(name) ?? 0;
+    i++;
+    while (i < words.length) {
+      const t = words[i].text;
+      if (name === 'env' && (t === '-S' || t.startsWith('--split-string'))) {
+        return ctx.nestedWords(words.slice(i + 1), 'bash');
+      }
+      if (t.startsWith('-') && t !== '-') {
+        i += valued.includes(t) ? 2 : 1;
+      } else if (/^[A-Za-z_]\w*=/.test(t)) {
+        i++;
+      } else if (skip > 0) {
+        skip--;
+        i++;
+      } else {
+        break;
+      }
+    }
   }
-  if (i >= words.length) return null;
+
   const head = words[i];
   const args = words.slice(i + 1);
-  if (head.dynamic) {
-    return mentionsGitOrGh(head.text) ? 'a command built at run time cannot be checked' : null;
+  if (head.dynamic) return mentionsGitOrGh(head.text) ? `this command ${RUNTIME}` : null;
+  const name = commandName(head);
+  if (viaXargs && (name === 'git' || name === 'gh')) {
+    return `xargs feeding ${name} ${RUNTIME} (xargs adds arguments from its input)`;
   }
-  const rest = () => args.map((w) => w.text).join(' ');
-  switch (commandName(head)) {
+  switch (name) {
     case 'git':
       return analyzeGit(args, ctx);
     case 'gh':
@@ -316,71 +502,124 @@ function analyzeCommand(words, ctx) {
     case 'sh':
     case 'zsh':
     case 'dash':
-    case 'ksh': {
-      const k = args.findIndex((w) => /^-[A-Za-z]*c[A-Za-z]*$/.test(w.text));
-      return k === -1 || !args[k + 1] ? null : ctx.nested(args[k + 1].text, 'bash');
-    }
+    case 'ksh':
+      return analyzeShell(args, ctx);
     case 'pwsh':
     case 'powershell':
-      return analyzePwsh(args, commandName(head), ctx);
+      return analyzePwsh(args, name, ctx);
     case 'cmd': {
       const k = args.findIndex((w) => /^\/[ck]$/i.test(w.text));
-      return k === -1
-        ? null
-        : ctx.nested(
-            args
-              .slice(k + 1)
-              .map((w) => w.text)
-              .join(' '),
-            'bash',
-          );
+      return k === -1 ? null : ctx.nestedWords(args.slice(k + 1), 'bash');
     }
     case 'eval':
-      return ctx.nested(rest(), 'bash');
+      return ctx.nestedWords(args, 'bash');
     case 'invoke-expression':
     case 'iex':
-      return ctx.nested(
-        args
-          .filter((w) => !/^-command$/i.test(w.text))
-          .map((w) => w.text)
-          .join(' '),
+      return ctx.nestedWords(
+        args.filter((w) => !/^-command$/i.test(w.text)),
         'powershell',
       );
+    case 'watch': {
+      let k = 0;
+      while (k < args.length && args[k].text.startsWith('-'))
+        k += /^-[ndq]$/.test(args[k].text) ? 2 : 1;
+      return ctx.nestedWords(args.slice(k), 'bash');
+    }
+    case 'find': {
+      const k = args.findIndex((w) => /^-(exec|execdir|ok|okdir)$/.test(w.text));
+      return k !== -1 && mentionsGitOrGh(joinText(args.slice(k + 1)))
+        ? `find -exec running git or gh ${RUNTIME}`
+        : null;
+    }
     default:
       return null;
   }
 }
 
+/** A shell: inspect its -c script, or fail closed when it reads a script from stdin. */
+function analyzeShell(args, ctx) {
+  const valued = new Set(['-o', '-O', '+o', '+O', '--rcfile', '--init-file']);
+  for (let k = 0; k < args.length; k++) {
+    const t = args[k].text;
+    if (/^-[A-Za-z]*c[A-Za-z]*$/.test(t)) {
+      let s = k + 1;
+      if (args[s]?.text === '--') s++;
+      return args[s] ? ctx.nestedWords([args[s]], 'bash') : null;
+    }
+    if (valued.has(t)) k++;
+    else if (t === '-s' || t === '-') break;
+    else if (!t.startsWith('-') && !t.startsWith('+')) return null; // runs a script file
+  }
+  return mentionsGitOrGh(ctx.top)
+    ? `a shell reading git or gh commands from stdin ${RUNTIME}`
+    : null;
+}
+
+/** pwsh / powershell parameters: [full name, short aliases, kind]. Prefixes are accepted too. */
+const PWSH_PARAMS = [
+  ['-commandwithargs', ['-cwa'], 'command'],
+  ['-command', ['-c'], 'command'],
+  ['-encodedcommand', ['-e', '-ec', '-en', '-enc'], 'encoded'],
+  ['-file', ['-f'], 'file'],
+  ['-executionpolicy', ['-ex', '-ep'], 'value'],
+  ['-workingdirectory', ['-wd', '-wo'], 'value'],
+  ['-windowstyle', ['-w', '-wi'], 'value'],
+  ['-inputformat', ['-inp', '-if', '-in'], 'value'],
+  ['-outputformat', ['-o', '-of', '-ou'], 'value'],
+  ['-configurationname', ['-config', '-con'], 'value'],
+  ['-version', ['-v'], 'value'],
+  ['-custompipename', ['-cu'], 'value'],
+  ['-settingsfile', ['-settings', '-se'], 'value'],
+  ['-psconsolefile', ['-ps'], 'value'],
+  ['-encodedarguments', ['-ea'], 'value'],
+  ['-noprofile', ['-nop'], 'flag'],
+  ['-nologo', ['-nol'], 'flag'],
+  ['-noninteractive', ['-noni'], 'flag'],
+  ['-noexit', ['-noe'], 'flag'],
+  ['-noprofileloadtime', [], 'flag'],
+  ['-sta', [], 'flag'],
+  ['-mta', [], 'flag'],
+  ['-login', ['-l'], 'flag'],
+  ['-interactive', ['-i'], 'flag'],
+  ['-help', ['-h', '-?'], 'flag'],
+];
+
+function pwshParam(arg) {
+  const a = arg.toLowerCase().replace(/:$/, '');
+  return (
+    PWSH_PARAMS.find(([, aliases]) => aliases.includes(a)) ??
+    PWSH_PARAMS.find(([full]) => a.length >= 4 && full.startsWith(a))
+  );
+}
+
 function analyzePwsh(args, name, ctx) {
   for (let k = 0; k < args.length; k++) {
-    const a = args[k].text.toLowerCase();
-    if (abbrev(a, '-command', 2)) {
-      return ctx.nested(
-        args
-          .slice(k + 1)
-          .map((w) => w.text)
-          .join(' '),
-        'powershell',
-      );
-    }
-    if (a === '-e' || a === '-ec' || abbrev(a, '-encodedcommand', 4)) {
-      const decoded = Buffer.from(args[k + 1]?.text ?? '', 'base64').toString('utf16le');
-      return ctx.nested(decoded, 'powershell');
-    }
-    if (!a.startsWith('-')) {
+    const t = args[k].text;
+    if (!t.startsWith('-')) {
       // Windows PowerShell treats a bare argument as -Command; pwsh treats it as -File.
-      return name === 'powershell'
-        ? ctx.nested(
-            args
-              .slice(k)
-              .map((w) => w.text)
-              .join(' '),
-            'powershell',
-          )
-        : null;
+      return name === 'powershell' ? ctx.nestedWords(args.slice(k), 'powershell') : null;
     }
+    const param = pwshParam(t);
+    if (!param) {
+      return mentionsGitOrGh(joinText(args)) ? `${name} with option ${t} ${RUNTIME}` : null;
+    }
+    const kind = param[2];
+    if (kind === 'command') {
+      const rest = args.slice(k + 1);
+      if (rest.length === 1 && rest[0].text === '-') {
+        return mentionsGitOrGh(ctx.top) ? `${name} reading commands from stdin ${RUNTIME}` : null;
+      }
+      return ctx.nestedWords(rest, 'powershell');
+    }
+    if (kind === 'encoded') {
+      const value = args[k + 1];
+      if (!value || value.dynamic) return `${name} -EncodedCommand ${RUNTIME}`;
+      return ctx.nested(Buffer.from(value.text, 'base64').toString('utf16le'), 'powershell');
+    }
+    if (kind === 'file') return null;
+    if (kind === 'value') k++;
   }
-  return null;
+  return mentionsGitOrGh(ctx.top) ? `${name} reading commands from stdin ${RUNTIME}` : null;
 }
 
 function analyzeGit(args, ctx) {
@@ -391,11 +630,12 @@ function analyzeGit(args, ctx) {
     if (t === '-C') {
       dir = args[i + 1]?.text ?? null;
       i += 2;
-    } else if (t === '-c' || t === '--config-env') {
-      if (/^core\.hookspath/i.test(args[i + 1]?.text ?? '')) return NO_VERIFY;
-      i += 2;
-    } else if (/^--config-env=core\.hookspath/i.test(t)) {
-      return NO_VERIFY;
+    } else if (t === '-c' || t === '--config-env' || /^--config-env=/.test(t)) {
+      const setting = t.includes('=') ? t.slice(t.indexOf('=') + 1) : (args[i + 1]?.text ?? '');
+      if (t.includes('=') ? args[i].dynamic : args[i + 1]?.dynamic) return `git -c ${RUNTIME}`;
+      const reason = configKeyReason(setting.split('=')[0]);
+      if (reason) return reason;
+      i += t.includes('=') ? 1 : 2;
     } else if (['--git-dir', '--work-tree', '--namespace'].includes(t)) {
       i += 2;
     } else {
@@ -404,17 +644,21 @@ function analyzeGit(args, ctx) {
   }
   const sub = args[i];
   if (!sub) return null;
-  if (sub.dynamic) return 'git with a subcommand built at run time cannot be checked';
+  if (sub.dynamic) return `this git command ${RUNTIME}`;
   const rest = args.slice(i + 1);
+  const anyDynamic = rest.some((w) => w.dynamic);
   const longNames = rest.map((w) => w.text).filter((t) => t.startsWith('--'));
   switch (sub.text) {
     case 'push':
       return analyzePush(rest, ctx, dir);
     case 'commit':
       return analyzeCommit(rest);
+    case 'config':
+      return analyzeConfig(rest);
     case 'rebase':
-      return '`git rebase` is forbidden; merge main into your branch instead';
+      return REBASE;
     case 'pull':
+      if (anyDynamic) return `this git pull ${RUNTIME}`;
       if (
         rest.some((w) => w.text === '-r') ||
         longNames.some((t) => {
@@ -422,10 +666,11 @@ function analyzeGit(args, ctx) {
           return abbrev(name, '--rebase', 5) && !/^false$/i.test(value ?? '');
         })
       ) {
-        return '`git pull --rebase` is forbidden; use `git pull --ff-only` or merge';
+        return REBASE;
       }
       return null;
     case 'reset':
+      if (anyDynamic) return `this git reset ${RUNTIME}`;
       return longNames.some((t) => abbrev(t, '--hard', 4))
         ? '`git reset --hard` is forbidden'
         : null;
@@ -434,19 +679,25 @@ function analyzeGit(args, ctx) {
   }
 }
 
+/** The refspec `"$(git branch --show-current)"` is allowed: it is the current branch. */
+const CURRENT_BRANCH_SUBST = /^\$\(git (branch --show-current|rev-parse --abbrev-ref HEAD)\)$/;
+
 function analyzePush(rest, ctx, dir) {
   const positional = [];
   let endOfOptions = false;
   for (let k = 0; k < rest.length; k++) {
     const w = rest[k];
     const t = w.text;
+    if (w.dynamic && !(positional.length >= 1 && CURRENT_BRANCH_SUBST.test(t))) {
+      return `this git push ${RUNTIME}`;
+    }
     if (!endOfOptions && t === '--') {
       endOfOptions = true;
     } else if (!endOfOptions && t.startsWith('--')) {
       const name = t.split('=')[0];
       if (abbrev(name, '--force', 5) || name.startsWith('--force')) return FORCE;
       if (abbrev(name, '--mirror', 4)) return '`git push --mirror` is forbidden (it force-pushes)';
-      if (name === '--all' || abbrev(name, '--branches', 4)) {
+      if (abbrev(name, '--all', 4) || abbrev(name, '--branches', 4)) {
         return '`git push --all` is forbidden (it can push main)';
       }
       if (abbrev(name, '--delete', 4) || abbrev(name, '--prune', 4)) return DELETE_REMOTE;
@@ -471,14 +722,17 @@ function analyzePush(rest, ctx, dir) {
     }
   }
   const refspecs = positional.slice(1);
-  if (refspecs.length === 0) {
-    return ctx.getCurrentBranch(dir) === 'main' ? PUSH_MAIN : null;
-  }
-  for (const { text } of refspecs) {
+  const current = () => {
+    const branch = ctx.getCurrentBranch(dir);
+    if (!branch) throw new ParseError('the current branch could not be read');
+    return branch;
+  };
+  if (refspecs.length === 0) return current() === 'main' ? PUSH_MAIN : null;
+  for (const { text, dynamic } of refspecs) {
     if (text.startsWith('+')) return `${FORCE} (a +refspec force-pushes)`;
     if (text.startsWith(':')) return `${DELETE_REMOTE} (a :branch refspec deletes)`;
     let dst = text.includes(':') ? text.slice(text.lastIndexOf(':') + 1) : text;
-    if (dst === 'HEAD' || dst === '@') dst = ctx.getCurrentBranch(dir) ?? dst;
+    if (dynamic || dst === 'HEAD' || dst === '@') dst = current();
     if (dst.replace(/^refs\/heads\//, '') === 'main') return PUSH_MAIN;
   }
   return null;
@@ -500,12 +754,15 @@ function analyzeCommit(rest) {
     '--pathspec-from-file',
   ]);
   for (let k = 0; k < rest.length; k++) {
-    const t = rest[k].text;
+    const { text: t, dynamic } = rest[k];
     if (t === '--') break;
     if (t.startsWith('--')) {
       const name = t.split('=')[0];
       if (abbrev(name, '--no-verify', 7)) return NO_VERIFY;
       if (takesValue.has(name) && !t.includes('=')) k++;
+      else if (dynamic && !t.includes('=')) return `this git commit ${RUNTIME}`;
+    } else if (dynamic) {
+      return `this git commit ${RUNTIME}`;
     } else if (t.startsWith('-') && t.length > 1) {
       for (let j = 1; j < t.length; j++) {
         const ch = t[j];
@@ -521,6 +778,32 @@ function analyzeCommit(rest) {
   return null;
 }
 
+function analyzeConfig(rest) {
+  const valued = new Set(['-f', '--file', '--blob', '--type', '--default', '--comment']);
+  const readOnly =
+    /^(--get|--get-all|--get-regexp|--get-urlmatch|--list|-l|--unset|--unset-all|--edit|-e|--remove-section|--rename-section|--show-origin|--show-scope|--name-only)$/;
+  let adds = false;
+  const positional = [];
+  for (let k = 0; k < rest.length; k++) {
+    const t = rest[k].text;
+    if (readOnly.test(t)) return null;
+    if (t === '--add' || t === '--replace-all') adds = true;
+    else if (valued.has(t)) k++;
+    else if (!t.startsWith('-')) positional.push(rest[k]);
+  }
+  let [key, ...values] = positional;
+  if (
+    key &&
+    ['get', 'list', 'unset', 'edit', 'rename-section', 'remove-section'].includes(key.text)
+  ) {
+    return null;
+  }
+  if (key?.text === 'set') [key, ...values] = values;
+  if (!key || (values.length === 0 && !adds)) return null;
+  if (key.dynamic) return `this git config ${RUNTIME}`;
+  return configKeyReason(key.text);
+}
+
 function analyzeGh(args) {
   const positionals = [];
   for (let k = 0; k < args.length && positionals.length < 2; k++) {
@@ -530,15 +813,15 @@ function analyzeGh(args) {
   }
   const [group, sub] = positionals;
   if (!group) return null;
-  if (group.word.dynamic) return 'gh with a command built at run time cannot be checked';
+  if (group.word.dynamic) return `this gh command ${RUNTIME}`;
   if (group.word.text === 'api') return analyzeGhApi(args.slice(group.index + 1));
   if (group.word.text !== 'pr' || !sub) return null;
-  if (sub.word.dynamic) return 'gh pr with a subcommand built at run time cannot be checked';
+  if (sub.word.dynamic) return `this gh pr command ${RUNTIME}`;
   switch (sub.word.text) {
     case 'merge':
       return '`gh pr merge` is forbidden; only the owner merges';
     case 'ready':
-      return '`gh pr ready` is forbidden; the owner marks PRs ready for review';
+      return '`gh pr ready` is forbidden; the owner changes a PR between draft and ready';
     case 'review':
       return approves(args.slice(sub.index + 1)) ? 'approving a pull request is forbidden' : null;
     default:
@@ -579,16 +862,16 @@ const GH_API_VALUE_FLAGS = new Set([
   '--cache',
 ]);
 const GRAPHQL_FORBIDDEN =
-  /mergePullRequest|markPullRequestReadyForReview|enablePullRequestAutoMerge|mergeBranch|deleteRef|\bAPPROVE\b/;
+  /mergePullRequest|enqueuePullRequest|markPullRequestReadyForReview|enablePullRequestAutoMerge|mergeBranch|deleteRef|updateRef|\bAPPROVE\b/;
 
 function analyzeGhApi(args) {
   let method = null;
   let apiPath = null;
   let input = false;
   const fields = [];
-  const record = (flag, value) => {
+  const record = (flag, value, dynamic) => {
     if (flag === '-X' || flag === '--method') method = value.toUpperCase();
-    else if (['-f', '-F', '--field', '--raw-field'].includes(flag)) fields.push(value);
+    else if (['-f', '-F', '--field', '--raw-field'].includes(flag)) fields.push({ value, dynamic });
     else if (flag === '--input') input = true;
   };
   for (let k = 0; k < args.length; k++) {
@@ -597,15 +880,22 @@ function analyzeGhApi(args) {
       const eq = t.indexOf('=');
       const name = eq === -1 ? t : t.slice(0, eq);
       if (GH_API_VALUE_FLAGS.has(name)) {
-        record(name, eq === -1 ? (args[++k]?.text ?? '') : t.slice(eq + 1));
+        const valueWord = eq === -1 ? args[++k] : args[k];
+        const value = eq === -1 ? (valueWord?.text ?? '') : t.slice(eq + 1);
+        record(name, value, Boolean(valueWord?.dynamic));
       }
     } else if (t.startsWith('-') && t.length > 1) {
       const flag = t.slice(0, 2);
       if (GH_API_VALUE_FLAGS.has(flag)) {
-        record(flag, t.length > 2 ? t.slice(2) : (args[++k]?.text ?? ''));
+        const valueWord = t.length > 2 ? args[k] : args[++k];
+        record(
+          flag,
+          t.length > 2 ? t.slice(2) : (valueWord?.text ?? ''),
+          Boolean(valueWord?.dynamic),
+        );
       }
     } else if (apiPath === null) {
-      if (dynamic) return 'gh api with a path built at run time cannot be checked';
+      if (dynamic) return `this gh api call ${RUNTIME}`;
       apiPath = t;
     }
   }
@@ -618,21 +908,21 @@ function analyzeGhApi(args) {
     return 'merging through `gh api` is forbidden; only the owner merges';
   }
   if (p.endsWith('/ready_for_review')) return 'marking a PR ready through `gh api` is forbidden';
-  if (
-    /\/pulls\/[^/]+\/reviews$/.test(p) &&
-    (input || fields.some((f) => /^event=approve$/i.test(f)))
-  ) {
-    return 'approving a pull request through `gh api` is forbidden';
-  }
-  if (p.includes('/git/refs/') && method === 'DELETE') {
-    return `${DELETE_REMOTE} (gh api DELETE .../git/refs/...)`;
-  }
-  if (p === 'graphql') {
-    if (input || fields.some((f) => /^[^=]+=@/.test(f))) {
-      return 'gh api graphql with a query read from a file cannot be checked';
+  if (/\/pulls\/[^/]+\/reviews(\/[^/]+\/events)?$/.test(p)) {
+    if (input || fields.some((f) => f.dynamic)) return `this review call ${RUNTIME}`;
+    if (fields.some((f) => /^event=approve$/i.test(f.value))) {
+      return 'approving a pull request through `gh api` is forbidden';
     }
-    if (fields.some((f) => GRAPHQL_FORBIDDEN.test(f))) {
-      return 'this GraphQL mutation (merge, ready for review, approve or delete ref) is forbidden';
+  }
+  if (p.includes('/git/refs') && (method === 'DELETE' || method === 'PATCH')) {
+    return 'deleting or rewriting a remote branch through `gh api` is forbidden';
+  }
+  if (p === 'graphql' || p.endsWith('/graphql')) {
+    if (input || fields.some((f) => f.dynamic || /^[^=]+=@/.test(f.value))) {
+      return `this gh api graphql call ${RUNTIME}`;
+    }
+    if (fields.some((f) => GRAPHQL_FORBIDDEN.test(f.value))) {
+      return 'this GraphQL mutation (merge, ready for review, approve or ref change) is forbidden';
     }
   }
   return null;
@@ -660,6 +950,7 @@ function inspect(text, shell, ctx) {
 export function checkCommand(command, { shell = 'bash', getCurrentBranch = () => null } = {}) {
   let depth = 0;
   const ctx = {
+    top: command,
     getCurrentBranch,
     nested(text, innerShell) {
       if (depth >= MAX_DEPTH) {
@@ -672,6 +963,11 @@ export function checkCommand(command, { shell = 'bash', getCurrentBranch = () =>
         depth--;
       }
     },
+    /** A script passed as arguments (eval, bash -c, iex): fail closed when built at run time. */
+    nestedWords(words, innerShell) {
+      if (words.some((w) => w.dynamic)) return `a script that ${RUNTIME}`;
+      return ctx.nested(joinText(words), innerShell);
+    },
   };
   try {
     const reason = inspect(command, shell, ctx);
@@ -680,7 +976,7 @@ export function checkCommand(command, { shell = 'bash', getCurrentBranch = () =>
     if (!mentionsGitOrGh(command)) return { allowed: true };
     return {
       allowed: false,
-      reason: `a command that runs git or gh could not be parsed reliably (${error.message}); write it as a plain command`,
+      reason: `a command that runs git or gh could not be checked (${error.message}); write it as a plain command`,
     };
   }
 }
@@ -694,6 +990,12 @@ function gitCurrentBranch(dir) {
   } catch {
     return null;
   }
+}
+
+/** Git Bash writes C:\x as /c/x; Node on Windows needs the drive form. */
+function toNativePath(dir) {
+  const drive = process.platform === 'win32' && /^\/([a-zA-Z])(\/|$)(.*)$/.exec(dir);
+  return drive ? `${drive[1]}:/${drive[3]}` : dir;
 }
 
 /**
@@ -716,7 +1018,7 @@ export function runHook(stdinText, { currentBranch = gitCurrentBranch } = {}) {
   const result = checkCommand(command, {
     shell: payload.tool_name === 'PowerShell' ? 'powershell' : 'bash',
     getCurrentBranch(dir) {
-      const target = dir ? path.resolve(cwd, dir) : cwd;
+      const target = dir ? path.resolve(cwd, toNativePath(dir)) : cwd;
       if (!cache.has(target)) cache.set(target, currentBranch(target));
       return cache.get(target);
     },
