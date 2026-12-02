@@ -1,4 +1,16 @@
 node_modules/
+.next/
+dist/
+.turbo/
 .env
-.env.*
-!.env.example
+.env.local
+.env.*.local
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+.DS_Store
+
+# Personal agent settings (not shared)
+.claude/settings.local.json
+CLAUDE.local.md
