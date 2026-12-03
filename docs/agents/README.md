@@ -50,9 +50,10 @@ How `scripts/sync-agent-config.mjs` behaves (tests: `pnpm test:scripts`):
 
 ## Claude Code permissions (`.claude/settings.json`)
 
-- `attribution`: `commit` and `pr` are empty strings and `sessionUrl` is `false`, so Claude Code
-  adds no `Co-Authored-By` or `Claude-Session` trailer to commits and no footer or session link to
-  pull requests. Whoever opens the PR owns it (see `CONTRIBUTING.md`).
+- `attribution`: `commit` and `pr` are empty strings, so Claude Code adds no `Co-Authored-By`
+  trailer to commits and no footer to pull requests. `sessionUrl: false` also drops the
+  `Claude-Session` trailer and PR session link, which only web and Remote Control sessions add.
+  Whoever opens the PR owns it (see `CONTRIBUTING.md`).
 - `ask`: `git push` (Bash and PowerShell) always asks for approval, even in Auto mode.
 - `deny`: `Read` rules for `.env`, `.env.local`, `.env.development`, `.env.test`, `.env.staging`,
   `.env.production` and their `.local` forms, at any depth. Claude Code applies them to its file

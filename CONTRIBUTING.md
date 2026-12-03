@@ -78,7 +78,8 @@ finds them. Run `pnpm agents:sync` after editing them.
   Antigravity or other tools, go through `.agents/skills/task/review-checklist.md` by hand.
 - **Guardrails.** In Claude Code, `.claude/settings.json` denies the forbidden commands (merge,
   ready, approve, force-push, rebase, `reset --hard`, pushing to `main`, deleting remote branches,
-  discarding local work with `git switch -f` or `git branch -D`/`-f`, `--no-verify`, reading `.env`
+  discarding local work with `git switch --discard-changes`/`-f` or `git branch -D`/`-f`/`-M`/`-C`,
+  `--no-verify`, reading `.env`
   files), and the `scripts/agent-guard.mjs` hook catches variants the deny rules miss (reordered
   flags, `&&` chains, `bash -c`, `$(...)`, `gh api .../merge`). Agent commits and PRs carry no AI
   attribution (`attribution` in the same file).

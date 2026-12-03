@@ -72,6 +72,18 @@ describe('happy paths', () => {
       'git branch -u origin/feat/1-x',
       'git branch -m old-name new-name',
       'git branch --format="%(refname:short)" --merged main',
+      // values built at run time are fine where git reads them as option values or after --
+      'git switch -c "feat/$n-x"',
+      'git switch -c "$NAME" origin/main',
+      'git branch -u "origin/$b"',
+      'git branch --contains "$(git rev-parse HEAD)"',
+      'git branch -d -- "$b"',
+      // option values that only look like forbidden flags
+      'git switch -cf x',
+      'git switch -c -f',
+      'git branch -uD x',
+      'git branch --sort -committerdate',
+      'git branch -- -D',
     ])('allows %s', (command) => {
       expect(bash(command)).toEqual({ allowed: true });
     });
@@ -249,6 +261,7 @@ describe('edge cases', () => {
     'git branch --delete --force feat/1-x',
     'git branch --forc feat/1-x HEAD',
     'git branch -u origin/x -D feat/1-x',
+    'git switch --orphan x -f',
     'git -C apps/api branch -D feat/1-x',
     'git status && git branch -D feat/1-x',
     'bash -c "git switch -f main"',

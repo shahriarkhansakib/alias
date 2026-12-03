@@ -676,10 +676,8 @@ function analyzeGit(args, ctx) {
         ? '`git reset --hard` is forbidden'
         : null;
     case 'switch':
-      if (anyDynamic) return `this git switch ${RUNTIME}`;
       return analyzeSwitch(rest);
     case 'branch':
-      if (anyDynamic) return `this git branch ${RUNTIME}`;
       return analyzeBranch(rest);
     default:
       return null;
@@ -691,11 +689,19 @@ const DISCARD =
 const BRANCH_FORCE =
   '`git branch -D` / `-f` / `-M` / `-C` is forbidden: it can delete or overwrite a branch and its unmerged work';
 
+/**
+ * A word git would read as an option or a branch name, but whose text is only known at run time,
+ * could be a forbidden flag. Option values (skipped by the callers) and words after `--` are safe.
+ */
+const runtimeOption = ({ text, dynamic }) =>
+  dynamic && !(text.startsWith('--') && text.includes('=') && !text.split('=')[0].includes('$'));
+
 function analyzeSwitch(rest) {
   const valued = new Set(['--create', '--force-create', '--orphan', '--conflict']);
   for (let k = 0; k < rest.length; k++) {
     const t = rest[k].text;
     if (t === '--') break;
+    if (runtimeOption(rest[k])) return `this git switch ${RUNTIME}`;
     if (t.startsWith('--')) {
       const name = t.split('=')[0];
       // `--force` exactly: `--force-create` (-C) only resets the branch it creates.
@@ -728,6 +734,7 @@ function analyzeBranch(rest) {
   for (let k = 0; k < rest.length; k++) {
     const t = rest[k].text;
     if (t === '--') break;
+    if (runtimeOption(rest[k])) return `this git branch ${RUNTIME}`;
     if (t.startsWith('--')) {
       const name = t.split('=')[0];
       if (abbrev(name, '--force', 6)) return BRANCH_FORCE;
