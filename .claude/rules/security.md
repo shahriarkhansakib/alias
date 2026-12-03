@@ -13,7 +13,9 @@
   `docker compose down -v`, dropping tables,
   `rm -rf`, deleting branches, or any command against a non-local database.
 - Follow the hard rules in the root `AGENTS.md` (Git): never merge, approve or mark a PR ready,
-  never push to `main`, never force-push, rebase or `reset --hard`, never delete remote branches,
+  never push to `main`, never force-push, rebase or `reset --hard`, never discard local work
+  (`git switch --discard-changes` / `-f`, `git branch -D` / `-f` / `-M` / `-C`), never delete
+  remote branches,
   never skip hooks with `--no-verify`. Push only your issue branch, after the `pre-pr-check`
   skill passes.
 - Never weaken authentication, authorization, rate limiting or 2FA to make a test pass.

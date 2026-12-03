@@ -12,6 +12,7 @@
  *   git push --delete / -d / :branch / --prune, gh api DELETE or PATCH .../git/refs/...
  *   git push --no-verify, git commit --no-verify / -n, core.hooksPath, HUSKY=0
  *   git rebase, git pull --rebase, git reset --hard
+ *   git switch --discard-changes / -f / --force, git branch -D / -f / --force / -M / -C
  *   git config / git -c for core.hooksPath, alias.*, pull.rebase and push settings
  *   gh pr merge, gh pr ready, gh pr review --approve
  *   gh api .../merge, .../merges, .../ready_for_review, approving reviews, graphql mutations
@@ -674,9 +675,81 @@ function analyzeGit(args, ctx) {
       return longNames.some((t) => abbrev(t, '--hard', 4))
         ? '`git reset --hard` is forbidden'
         : null;
+    case 'switch':
+      return analyzeSwitch(rest);
+    case 'branch':
+      return analyzeBranch(rest);
     default:
       return null;
   }
+}
+
+const DISCARD =
+  '`git switch --discard-changes` / `-f` is forbidden: it throws away uncommitted work';
+const BRANCH_FORCE =
+  '`git branch -D` / `-f` / `-M` / `-C` is forbidden: it can delete or overwrite a branch and its unmerged work';
+
+/**
+ * A word git would read as an option or a branch name, but whose text is only known at run time,
+ * could be a forbidden flag. Option values (skipped by the callers) and words after `--` are safe.
+ */
+const runtimeOption = ({ text, dynamic }) =>
+  dynamic && !(text.startsWith('--') && text.includes('=') && !text.split('=')[0].includes('$'));
+
+function analyzeSwitch(rest) {
+  const valued = new Set(['--create', '--force-create', '--orphan', '--conflict']);
+  for (let k = 0; k < rest.length; k++) {
+    const t = rest[k].text;
+    if (t === '--') break;
+    if (runtimeOption(rest[k])) return `this git switch ${RUNTIME}`;
+    if (t.startsWith('--')) {
+      const name = t.split('=')[0];
+      // `--force` exactly: `--force-create` (-C) only resets the branch it creates.
+      if (name === '--force' || abbrev(name, '--discard-changes', 4)) return DISCARD;
+      if (valued.has(name) && !t.includes('=')) k++;
+    } else if (t.startsWith('-') && t.length > 1) {
+      for (let j = 1; j < t.length; j++) {
+        if (t[j] === 'f') return DISCARD;
+        if (t[j] === 'c' || t[j] === 'C') {
+          if (j === t.length - 1) k++;
+          break;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function analyzeBranch(rest) {
+  const valued = new Set([
+    '--set-upstream-to',
+    '--contains',
+    '--no-contains',
+    '--merged',
+    '--no-merged',
+    '--points-at',
+    '--format',
+    '--sort',
+  ]);
+  for (let k = 0; k < rest.length; k++) {
+    const t = rest[k].text;
+    if (t === '--') break;
+    if (runtimeOption(rest[k])) return `this git branch ${RUNTIME}`;
+    if (t.startsWith('--')) {
+      const name = t.split('=')[0];
+      if (abbrev(name, '--force', 6)) return BRANCH_FORCE;
+      if (valued.has(name) && !t.includes('=')) k++;
+    } else if (t.startsWith('-') && t.length > 1) {
+      for (let j = 1; j < t.length; j++) {
+        if ('DfMC'.includes(t[j])) return BRANCH_FORCE;
+        if (t[j] === 'u') {
+          if (j === t.length - 1) k++;
+          break;
+        }
+      }
+    }
+  }
+  return null;
 }
 
 /** The refspec `"$(git branch --show-current)"` is allowed: it is the current branch. */
