@@ -68,6 +68,18 @@ const applicationForbiddenPatterns = [
   ...crossModuleInternalPatterns,
 ];
 
+/**
+ * Code in apps/api/src outside modules/ (composition root, app.ts, server.ts, scripts, tests)
+ * reaches a module only through its index.ts barrel.
+ */
+const outsideModulesForbiddenPatterns = [
+  {
+    regex: `(?:^|/)modules/${MODULE_NAMES}/(?:domain|application|infrastructure|http)(?:/|$)`,
+    message:
+      'Code outside src/modules/ must import a module only through its index.ts barrel (modules/<name>/index.js).',
+  },
+];
+
 const schemaForbiddenPatterns = [
   {
     regex: `^(?:\\.\\./){2,}${MODULE_NAMES}/(?:domain|application|http)(?:/|$)`,
@@ -178,6 +190,17 @@ export default [
           ],
         },
       ],
+    },
+  },
+  {
+    files: ['apps/api/src/**/*.ts'],
+    ignores: [
+      'apps/api/src/modules/**',
+      // The Drizzle schema aggregator re-exports every module's tables for drizzle-kit.
+      'apps/api/src/db/schema.ts',
+    ],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: outsideModulesForbiddenPatterns }],
     },
   },
   {

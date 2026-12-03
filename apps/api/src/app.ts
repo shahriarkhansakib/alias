@@ -1,26 +1,18 @@
 import { ApiErrorEnvelopeSchema, HealthResponseSchema } from '@alias/contracts';
 import { createRoute } from '@hono/zod-openapi';
 import { Scalar } from '@scalar/hono-api-reference';
-import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { HTTPException } from 'hono/http-exception';
-import {
-  createAuthnInfrastructure,
-  createAuthRouter,
-  createRequireAuthMiddleware,
-} from './modules/authn/index.js';
+import type { AppContainer } from './composition/container.js';
+import { createAuthRouter, createRequireAuthMiddleware } from './modules/authn/index.js';
 import {
   createAccessContextRouter,
-  createAuthzInfrastructure,
   createRequireCustomerAccessMiddleware,
   createRequirePlatformPermissionMiddleware,
 } from './modules/authz/index.js';
-import { createPlatformAdminModule } from './modules/platform-admin/index.js';
-import type { AppEnvConfig } from './shared/env.js';
+import { createPlatformAdminRouter } from './modules/platform-admin/index.js';
 import { AppError, ForbiddenError } from './shared/errors.js';
 import { createOpenAPIApp } from './shared/http/openapi.js';
 import { generateId } from './shared/id.js';
-import type { Logger } from './shared/logger.js';
-import type { MailerPort, UnitOfWork } from './shared/ports.js';
 
 const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -60,19 +52,14 @@ function resolveHeaderOrigin(value: string | undefined): string | null {
   }
 }
 
-export interface ApiAppDependencies {
-  env: AppEnvConfig;
-  db: NodePgDatabase<Record<string, unknown>>;
-  unitOfWork: UnitOfWork;
-  pingDb: () => Promise<void>;
-  mailer: MailerPort;
-  logger: Logger;
-  defaultRequirePlatformMfa?: boolean;
-}
-
-export function createApiApp(deps: ApiAppDependencies) {
+/**
+ * Builds the HTTP app from a container: middleware, routes, OpenAPI docs and error handling.
+ * Constructs no repositories, use cases or adapters; those come from `createContainer`.
+ */
+export function createApiApp(container: AppContainer) {
+  const { env, logger, database, authn, authz, platformAdmin } = container;
   const app = createOpenAPIApp();
-  const trustedOrigins = new Set(deps.env.trustedOrigins.map((origin) => new URL(origin).origin));
+  const trustedOrigins = new Set(env.trustedOrigins.map((origin) => new URL(origin).origin));
 
   app.use('*', async (c, next) => {
     const incomingRequestId = c.req.header('x-request-id');
@@ -88,7 +75,7 @@ export function createApiApp(deps: ApiAppDependencies) {
     try {
       await next();
     } finally {
-      deps.logger.info(
+      logger.info(
         {
           requestId,
           method: c.req.method,
@@ -127,7 +114,7 @@ export function createApiApp(deps: ApiAppDependencies) {
   });
 
   app.openapi(healthRoute, async (c) => {
-    await deps.pingDb();
+    await database.ping();
     return c.json(
       {
         status: 'ok' as const,
@@ -139,25 +126,6 @@ export function createApiApp(deps: ApiAppDependencies) {
     );
   });
 
-  const authn = createAuthnInfrastructure({
-    db: deps.db,
-    secret: deps.env.betterAuthSecret,
-    baseUrl: deps.env.betterAuthUrl,
-    trustedOrigins: deps.env.trustedOrigins,
-    nodeEnv: deps.env.nodeEnv,
-    mailer: deps.mailer,
-    logger: deps.logger,
-    googleClientId: deps.env.googleClientId,
-    googleClientSecret: deps.env.googleClientSecret,
-    rateLimitEnabled: deps.env.authRateLimitEnabled,
-  });
-
-  const defaultRequirePlatformMfa =
-    deps.defaultRequirePlatformMfa ?? deps.env.nodeEnv !== 'development';
-
-  const authz = createAuthzInfrastructure(deps.db, {
-    defaultRequirePlatformMfa,
-  });
   const requireAuth = createRequireAuthMiddleware(authn.sessionResolver);
   const requireCustomerAccess = createRequireCustomerAccessMiddleware(authz.authorizationEngine);
 
@@ -172,20 +140,19 @@ export function createApiApp(deps: ApiAppDependencies) {
     authzEngine: authz.authorizationEngine,
   });
 
-  const platformAdminModule = createPlatformAdminModule({
-    unitOfWork: deps.unitOfWork,
-    authorizationRepository: authz.authorizationRepository,
-    authUserLookup: authn.userLookup,
-    auditLog: authz.auditLogRepository,
-    isPlatformMfaRequired: authz.authorizationEngine.isPlatformMfaRequired,
+  const platformAdminRouter = createPlatformAdminRouter({
     requireAuth,
     requirePlatformPermission: (permission) =>
       createRequirePlatformPermissionMiddleware(authz.authorizationEngine, permission),
+    getPlatformStatus: platformAdmin.getPlatformStatus,
+    listPlatformAdmins: platformAdmin.listPlatformAdmins,
+    provisionPlatformAdmin: platformAdmin.provisionPlatformAdmin,
+    updatePlatformSecuritySettings: platformAdmin.updatePlatformSecuritySettings,
   });
 
   app.route('/', authRouter);
   app.route('/', accessContextRouter);
-  app.route('/', platformAdminModule.router);
+  app.route('/', platformAdminRouter);
 
   app.doc31('/api/openapi.json', {
     openapi: '3.1.0',
@@ -223,7 +190,7 @@ export function createApiApp(deps: ApiAppDependencies) {
 
     if (error instanceof AppError) {
       if (error.statusCode >= 500) {
-        deps.logger.error({ err: error, requestId }, error.message);
+        logger.error({ err: error, requestId }, error.message);
       }
       return c.json(
         {
@@ -266,7 +233,7 @@ export function createApiApp(deps: ApiAppDependencies) {
       );
     }
 
-    deps.logger.error({ err: error, requestId }, 'Unhandled server error');
+    logger.error({ err: error, requestId }, 'Unhandled server error');
     return c.json(
       {
         error: {
@@ -279,8 +246,5 @@ export function createApiApp(deps: ApiAppDependencies) {
     );
   });
 
-  return {
-    app,
-    bootstrapSuperAdmin: platformAdminModule.bootstrapSuperAdmin,
-  };
+  return { app };
 }
