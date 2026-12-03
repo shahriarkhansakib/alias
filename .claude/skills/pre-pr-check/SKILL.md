@@ -1,6 +1,6 @@
 ---
 name: pre-pr-check
-description: Run every check the CI runs, in the CI's order, then confirm the task is one commit that is safe to push to phase-zero. Use before saying a task is finished, before committing, and before pushing.
+description: Run every check the CI runs, in the CI's order, then confirm the issue branch is safe to push and open as a draft pull request into main. Use before saying a task is finished, before pushing, and before opening a PR.
 ---
 
 # Pre-PR check
@@ -29,33 +29,30 @@ Steps 9, 10 and 13 need the local services: `docker compose up -d --wait` (Postg
 | 12 | Install Playwright Chromium | `pnpm --filter @alias/web exec playwright install chromium` (once per machine; CI adds `--with-deps`) |
 | 13 | Run Playwright E2E tests | `pnpm test:e2e` |
 
-## 2. Confirm before committing
+## 2. Confirm before pushing
 
-- You are on `phase-zero`, never `main`.
+- You are on an issue branch named `<type>/<issue>-<slug>`, never `main`
+  (`git branch --show-current`).
+- Commits use conventional messages (`<type>(<scope>): <what>`). Several commits are fine: the PR
+  is squash-merged.
 - Every changed module's `AGENTS.md` still describes what the code does.
 - New or changed test suites use happy / edge / error sections.
-- `git diff --staged` contains no `.env` file, no `.env` content, no secret, key, token or
-  password, and no personal data. Never open a `.env` file to check; check the diff.
-- The task (one prompt from the owner) is **one commit**, not one per item in the prompt. Its
-  subject is a conventional commit message (`feat(intake): add message history endpoint`) and
-  its body lists every change the task made.
+- New env vars are in `.env.example` and in `turbo.json`; DB changes are migrations and
+  `pnpm db:reset` still works.
+- `git diff origin/main...HEAD` contains no `.env` file, no `.env` content, no secret, key, token
+  or password, no personal data, no debug logs and no unrelated changes. Never open a `.env`
+  file to check; check the diff.
 
-## 3. Before pushing
-
-If you made work-in-progress commits for the task, squash them into one first, and only those
-that are not pushed yet. Check with `git log --oneline origin/phase-zero..HEAD`: every commit
-listed belongs to this task and none is pushed. Then, for example:
+## 3. Push and open the draft PR
 
 ```sh
-git reset --soft origin/phase-zero   # only when every commit after it is this task's, unpushed
-git commit                           # one commit: conventional subject, body listing every change
+git push -u origin <type>/<issue>-<slug>
+gh pr create --draft --base main --title "<type>(<scope>): <what>" --body-file <pr.md>
 ```
 
-Agents may push to `phase-zero` only when steps 1 and 2 passed for the commit being pushed.
-Never push to `main`, never force-push, never rewrite or squash commits that are already pushed
-(no rebase, amend, squash or reset of pushed commits), and never merge pull requests. Only the
-owner merges.
+`<pr.md>` follows `.github/pull_request_template.md` and contains `Closes #<issue>`. Report the
+PR URL, the check results from step 1, and anything left open.
 
-All Phase 0 work goes into one draft pull request from `phase-zero` into `main`. When you report
-the work, include: **What** (one paragraph), **Why**, **How to test** (exact commands or clicks),
-**Risks** (migrations, breaking contract changes), and the check results from step 1.
+Never push to `main`, never force-push, never rebase, amend or reset pushed commits, never skip
+hooks (`--no-verify`), never mark the PR ready for review, and never merge. Only the owner merges.
+If a hook fails, stop, fix the cause or ask.

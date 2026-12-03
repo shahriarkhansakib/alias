@@ -1,10 +1,6 @@
 ---
 trigger: glob
-globs:
-  - "**/*.test.ts"
-  - "**/*.spec.ts"
-  - "apps/web/e2e/**"
-  - "scripts/**/*.test.mjs"
+globs: "**/*.test.ts, **/*.spec.ts, apps/web/e2e/**, scripts/**/*.test.mjs"
 description: "How tests are structured in this repository."
 ---
 

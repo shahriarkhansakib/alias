@@ -14,9 +14,13 @@ and fails if the generated files are out of date.
 | `.agents/skills/<name>/` | `SKILL.md` plus any files it needs: procedures an agent loads when the task matches (Agent Skills).  |
 | `.agents/claude-code.md` | Claude-Code-only notes, appended to the root `CLAUDE.md`.                                            |
 
-`globs` is either a comma-separated string (`globs: "apps/web/**, packages/ui/**"`) or a YAML list
-(`globs:` followed by `  - "apps/web/**"` lines). Use the list form for patterns containing commas,
-such as `src/{a,b}/**`.
+`globs` must be **one comma-separated string** (`globs: "apps/web/**, packages/ui/**"`). Antigravity
+breaks on a YAML list, so `pnpm agents:sync` rejects the list form. A pattern can therefore not
+contain a comma (no `src/{a,b}/**`); write two patterns instead.
+
+`.claude/agents/` (Claude Code subagents, such as `reviewer.md`) is hand-written, not generated:
+other tools have no subagent equivalent. Keep any checklist a subagent uses in `.agents/` so other
+tools can follow it by hand (the reviewer uses `.agents/skills/task/review-checklist.md`).
 
 The Claude-Code-only file is `claude-code.md`, not `claude.md`: on Windows and macOS file names
 ignore case, so Claude Code would load a `claude.md` as a nested `CLAUDE.md`.
@@ -61,6 +65,43 @@ programs that open files themselves (a Node or Python script), the same command 
 Claude Code was started in. Permission rules match command text; they are not a security boundary.
 If we need real enforcement later, the answer is Claude Code's sandbox (OS-level file and network
 isolation for shell commands) with the unsandboxed retry turned off.
+
+### Git and GitHub guardrails
+
+- `deny`: Bash and PowerShell prefix rules for the hard rules in the root `AGENTS.md`:
+  `gh pr merge`, `gh pr ready`, `gh pr review … --approve`, `gh api …merge…`, force-pushes
+  (`--force`, `-f`, `--mirror`, `+refspec`), pushes to `main`, `git push --delete`/`-d`/`:branch`,
+  `--no-verify` on push and commit, `git rebase`, `git pull --rebase`, `git reset --hard`.
+  For `git commit`, the deny rules match `--no-verify` / `-n` only right after `commit`: a
+  pattern like `git commit * -n*` would also match the commit message text and block ordinary
+  commits. The hook catches the flag in any other position.
+- `hooks.PreToolUse` runs `node "$CLAUDE_PROJECT_DIR/scripts/agent-guard.mjs"` before every Bash
+  and PowerShell command. It parses the full command line: chains, `{ }` groups and script blocks,
+  `if`/`for`/`while` bodies, subshells, `$(...)`, backticks, heredocs, `bash -c`, `pwsh -Command` /
+  `-EncodedCommand` (with any other pwsh options), `eval`, `iex`, wrappers (`sudo`, `env`, `nice`,
+  `timeout`, `stdbuf`, `watch`, `pnpm exec`, `npx`), `git -C`, reordered or abbreviated flags. It
+  exits 2 with the reason for anything forbidden, including what the deny rules cannot express: a
+  bare `git push` while on `main`, `gh api` paths ending in `/merge`, `/merges` or
+  `/ready_for_review` with any method, approving reviews through the REST API or GraphQL,
+  `HUSKY=0`, and `git config` / `git -c` for `core.hooksPath`, `alias.*`, `pull.rebase` and push
+  settings.
+- **Fail closed:** it blocks a git or gh command that cannot be parsed, or whose options or
+  refspecs are only known at run time (`git push origin "$BRANCH"`, `$(...)`, brace expansion,
+  `$'…'`, PowerShell `@splat` or `(expression)`). The one exception is the refspec
+  `"$(git branch --show-current)"`. It also blocks `eval`, `bash -c` and `iex` with a run-time
+  payload, a shell that reads git or gh commands from stdin, and `xargs` or `find -exec` running
+  git or gh. A bare push is blocked when the current branch cannot be read.
+- **Fail open:** a malformed hook payload is allowed with a warning. Tests:
+  `scripts/agent-guard.test.mjs`.
+- Checked on Windows 11 in the Claude Code desktop app: `$CLAUDE_PROJECT_DIR` resolves in the
+  hook shell, and the hook blocks commands from both the Bash and the PowerShell tool.
+
+Both layers are a **best-effort speed bump**. Known gaps: a git or gh alias that already exists,
+a script file (`bash deploy.sh`, `pwsh -File x.ps1`, `node x.js`) that runs git itself, `cd` into
+another repository before a bare `git push` (the branch is read from the session's folder), and
+`push.default` or `remote.<name>.push` settings that were set before the session. **The real
+enforcement is GitHub's `protect-main` ruleset** (PR required, `verify` must pass, squash only,
+linear history, no force push, no deletion, no bypass).
 
 ## What each tool reads
 
