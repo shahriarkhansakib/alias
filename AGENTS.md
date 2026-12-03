@@ -91,6 +91,9 @@ API modules have up to four layers: `domain/` (pure logic) ← `application/` (u
   `shared/email`, or Hono, Drizzle, `pg`, Better Auth, nodemailer, pino or Scalar.
 - A module imports another module only through its `index.ts`. This covers modules listed in
   `MODULES` in `eslint-arch.mjs`; add new modules there.
+- Code in `apps/api/src` outside `modules/` (the composition root, `app.ts`, `server.ts`,
+  `scripts/`, tests) imports a module only through its `index.ts`. The one exception is
+  `src/db/schema.ts`, which re-exports every module's tables for drizzle-kit.
 - `authn` never imports any other module.
 - A module's `infrastructure/schema.ts` may import another module only through that module's
   `infrastructure/schema.ts` (for foreign keys).
@@ -102,8 +105,6 @@ API modules have up to four layers: `domain/` (pure logic) ← `application/` (u
 
 - Both apps share types only through `packages/contracts`.
 - Routes parse input with contract schemas and call a use case; no business rules in routes.
-- Code outside `src/modules/` (for example `src/scripts/`) should also use module barrels; the
-  lint rules do not cover it.
 - Planned, no tenant concept exists yet: once tenancy exists, every customer-owned row carries
   its tenant id and every query filters by it. Do not invent a tenant model in the meantime.
 - Planned, no LLM calls exist yet: every LLM output is validated against a schema before it is

@@ -18,8 +18,11 @@ Owns authentication, authorization and the platform admin control plane today. P
 
 ```
 src/
-  app.ts                 createApiApp: middleware (request id, CSRF origin check), routers, errors
-  server.ts              loads env, creates the database and logger, starts the HTTP server
+  app.ts                 createApiApp(container): middleware (request id, CSRF origin check),
+                         auth guards, routers, OpenAPI docs, errors. Constructs nothing else
+  server.ts              loadEnv(), createContainer(env), startup ping, HTTP server, shutdown
+  composition/
+    container.ts         createContainer(env, overrides?): the composition root (see below)
   db/
     client.ts            pg pool, Drizzle instance and the UnitOfWork implementation
     schema.ts            aggregator: re-exports every module's tables (drizzle-kit reads this)
@@ -50,6 +53,7 @@ src/
     AGENTS.md            what the module does, how, and why
   scripts/
     bootstrap-admin.ts   pnpm bootstrap:admin -- --email <email>: create the first super_admin
+                         (createContainer, then platformAdmin.bootstrapSuperAdmin)
   shared/
     env.ts               loadEnv(): validated environment config; read env vars through it.
                          parseEnv() / formatEnvError() for the readable error report
@@ -63,6 +67,34 @@ src/
     http/                createOpenAPIApp() and the Hono AppEnv type
   test/                  integration tests (*.integration.test.ts) and their helpers
 ```
+
+## Composition root
+
+`src/composition/container.ts` is the **only** place that constructs repositories, use cases and
+adapters. `createContainer(env, overrides?)` returns a typed `AppContainer`:
+
+| Field | What it is |
+| --- | --- |
+| `env`, `logger` | The validated config and the pino logger (pretty only in development) |
+| `database` | `db`, `unitOfWork` and `ping()` from `db/client.ts` |
+| `mailer` | The nodemailer adapter, or the `mailer` override |
+| `authn`, `authz` | Each module's infrastructure, from its barrel |
+| `platformAdmin` | The platform-admin use cases (`createPlatformAdminUseCases`) |
+| `close()` | Ends the pool; safe to call more than once |
+
+- Nothing connects on construction: the pool is lazy, so a container builds even when Postgres is
+  down (`/health` then answers 500 `INTERNAL_ERROR`).
+- `overrides` holds only what tests need: `mailer`, `rateLimitEnabled` (default
+  `AUTH_RATE_LIMIT_ENABLED`) and `defaultRequirePlatformMfa` (default: on, except in development).
+- `createApiApp(container)` builds only HTTP: middleware, the auth guards
+  (`requireAuth`, `requireCustomerAccess`, `requirePlatformPermission`), routers, docs and error
+  handling. `server.ts`, `scripts/bootstrap-admin.ts` and the integration tests all build through
+  `createContainer`.
+- The container imports modules only through their `index.ts` barrels; `pnpm lint:arch` enforces
+  this for all of `src/` outside `modules/` (except `db/schema.ts`).
+- A new module exports factories for its infrastructure and use cases plus its router factory;
+  call the factories in `createContainer`, add the result to `AppContainer`, and mount the router
+  in `createApiApp`.
 
 ## Current modules
 

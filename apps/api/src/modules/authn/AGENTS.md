@@ -11,7 +11,8 @@ nothing about permissions; that is `authz`.
 
 ## How it works
 
-**Wiring.** `index.ts` exports `createAuthnInfrastructure(config)`, which builds Better Auth
+**Wiring.** `index.ts` exports `createAuthnInfrastructure(config)`, called by the composition
+root (`src/composition/container.ts`), which builds Better Auth
 (`infrastructure/better-auth.ts`) and returns:
 
 - `sessionResolver` (`SessionResolverPort`): reads the session from request headers via
@@ -58,10 +59,6 @@ variables are set; rate limiting (100 requests per 60 s, stored in `rate_limit`)
 production.
 
 **Permissions.** None. Every signed-in user passes `requireAuth`.
-
-**Known exception.** `src/scripts/bootstrap-admin.ts` imports
-`infrastructure/user-lookup-repository.ts` directly instead of going through `index.ts` (ESLint
-does not check `src/scripts/`).
 
 ## Why
 
