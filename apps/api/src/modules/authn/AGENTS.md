@@ -11,8 +11,8 @@ nothing about permissions; that is `authz`.
 
 ## How it works
 
-**Wiring.** `index.ts` exports `createAuthnInfrastructure(config)`, called by the composition
-root (`src/composition/container.ts`), which builds Better Auth
+**Wiring.** `index.ts` exports `createAuthnInfrastructure(config)`; the composition root
+(`src/composition/container.ts`) calls it. It builds Better Auth
 (`infrastructure/better-auth.ts`) and returns:
 
 - `sessionResolver` (`SessionResolverPort`): reads the session from request headers via

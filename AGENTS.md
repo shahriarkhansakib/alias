@@ -92,7 +92,7 @@ API modules have up to four layers: `domain/` (pure logic) ← `application/` (u
 - A module imports another module only through its `index.ts`. This covers modules listed in
   `MODULES` in `eslint-arch.mjs`; add new modules there.
 - Code in `apps/api/src` outside `modules/` (the composition root, `app.ts`, `server.ts`,
-  `scripts/`, tests) imports a module only through its `index.ts`. The one exception is
+  `scripts/`, tests in `src/test/`) imports a module only through its `index.ts`. The one exception is
   `src/db/schema.ts`, which re-exports every module's tables for drizzle-kit.
 - `authn` never imports any other module.
 - A module's `infrastructure/schema.ts` may import another module only through that module's

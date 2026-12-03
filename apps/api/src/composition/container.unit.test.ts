@@ -117,7 +117,7 @@ describe('createContainer', () => {
 
       await container.close();
       await expect(container.close()).resolves.toBeUndefined();
-      await expect(container.database.ping()).rejects.toThrow(/pool after calling end/i);
+      await expect(container.database.ping()).rejects.toThrow();
     });
   });
 

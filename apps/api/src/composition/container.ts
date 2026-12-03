@@ -45,7 +45,11 @@ export function createContainer(
   env: AppEnvConfig,
   overrides: ContainerOverrides = {},
 ): AppContainer {
-  const logger = createLogger(env.logLevel, { pretty: env.nodeEnv === 'development' });
+  // A silent logger prints nothing, so it skips the pino-pretty worker thread, which nothing
+  // would ever end (close() only ends the pool).
+  const logger = createLogger(env.logLevel, {
+    pretty: env.nodeEnv === 'development' && env.logLevel !== 'silent',
+  });
   const database = createDatabase(env.databaseUrl);
 
   const mailer =

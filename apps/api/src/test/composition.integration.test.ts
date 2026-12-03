@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApiApp } from '../app.js';
 import { type AppContainer, createContainer } from '../composition/container.js';
+import { resetLocalDatabase } from '../db/reset-schema.js';
 import { user } from '../db/schema.js';
 import { loadEnv } from '../shared/env.js';
 import { generateId } from '../shared/id.js';
@@ -30,7 +31,8 @@ describe('composition root against PostgreSQL', () => {
   let container: AppContainer;
   let api: ReturnType<typeof createApiApp>;
 
-  beforeAll(() => {
+  beforeAll(async () => {
+    await resetLocalDatabase(env.databaseUrl);
     container = createContainer(env, { mailer: captureMailer });
     api = createApiApp(container);
   });
