@@ -142,7 +142,8 @@ Human contributors: see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 Never merge a PR (including through `gh api`), never approve one, never mark a PR ready for
 review, never push to `main`, never force-push (including `+refspec`), never rebase, never
-`git reset --hard`, never delete remote branches, never skip hooks (`--no-verify`, `-n`), and
+`git reset --hard`, never discard local work (`git switch --discard-changes` / `-f`,
+`git branch -D` / `-f` / `-M` / `-C`), never delete remote branches, never skip hooks (`--no-verify`, `-n`), and
 never read `.env*` files other than `.env.example`. Only the owner merges.
 
 Claude Code backs these with `permissions.deny` in `.claude/settings.json` and the

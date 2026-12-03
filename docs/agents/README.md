@@ -50,6 +50,9 @@ How `scripts/sync-agent-config.mjs` behaves (tests: `pnpm test:scripts`):
 
 ## Claude Code permissions (`.claude/settings.json`)
 
+- `attribution`: `commit` and `pr` are empty strings and `sessionUrl` is `false`, so Claude Code
+  adds no `Co-Authored-By` or `Claude-Session` trailer to commits and no footer or session link to
+  pull requests. Whoever opens the PR owns it (see `CONTRIBUTING.md`).
 - `ask`: `git push` (Bash and PowerShell) always asks for approval, even in Auto mode.
 - `deny`: `Read` rules for `.env`, `.env.local`, `.env.development`, `.env.test`, `.env.staging`,
   `.env.production` and their `.local` forms, at any depth. Claude Code applies them to its file
@@ -71,7 +74,11 @@ isolation for shell commands) with the unsandboxed retry turned off.
 - `deny`: Bash and PowerShell prefix rules for the hard rules in the root `AGENTS.md`:
   `gh pr merge`, `gh pr ready`, `gh pr review … --approve`, `gh api …merge…`, force-pushes
   (`--force`, `-f`, `--mirror`, `+refspec`), pushes to `main`, `git push --delete`/`-d`/`:branch`,
-  `--no-verify` on push and commit, `git rebase`, `git pull --rebase`, `git reset --hard`.
+  `--no-verify` on push and commit, `git rebase`, `git pull --rebase`, `git reset --hard`,
+  `git switch --discard-changes` / `-f` / `--force`, `git branch -D` / `-f` / `--force`. The hook
+  also blocks `git branch -M` / `-C`. PowerShell rules match without regard to case, so
+  `PowerShell(git branch -D*)` also denies the safe `git branch -d` from the PowerShell tool
+  (checked live); use the Bash tool for it, where rules are case-sensitive.
   For `git commit`, the deny rules match `--no-verify` / `-n` only right after `commit`: a
   pattern like `git commit * -n*` would also match the commit message text and block ordinary
   commits. The hook catches the flag in any other position.
