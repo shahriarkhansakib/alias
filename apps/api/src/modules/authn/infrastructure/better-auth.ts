@@ -1,11 +1,16 @@
 import { drizzleAdapter } from '@better-auth/drizzle-adapter';
 import { betterAuth } from 'better-auth';
+import { createAuthMiddleware, isAPIError } from 'better-auth/api';
 import { twoFactor } from 'better-auth/plugins';
+import { eq } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import type { AuditLogPort } from '../../../shared/audit.js';
 import { generateId } from '../../../shared/id.js';
 import type { Logger } from '../../../shared/logger.js';
 import type { EmailMessage, MailerPort } from '../../../shared/ports.js';
-import { authnSchema } from './schema.js';
+import { AUTHN_AUDIT_ACTIONS } from '../domain/audit-events.js';
+import { createAuthAuditRecorder, currentAuthRequestState } from './auth-audit.js';
+import { authnSchema, twoFactor as twoFactorTable } from './schema.js';
 
 export interface BetterAuthConfig {
   db: NodePgDatabase<Record<string, unknown>>;
@@ -20,6 +25,8 @@ export interface BetterAuthConfig {
   googleClientId?: string;
   googleClientSecret?: string;
   rateLimitEnabled: boolean;
+  /** The shared audit log; security events are appended after Better Auth commits. */
+  auditLog: AuditLogPort;
 }
 
 /**
@@ -37,8 +44,53 @@ export const AUTH_RATE_LIMIT_RULES = {
   '/two-factor/*': { window: 60, max: 10 },
 } as const satisfies Record<string, { window: number; max: number }>;
 
+/** The 2FA account lockout (`twoFactor({ accountLockout })`). Listed in the authn `AGENTS.md`. */
+export const TWO_FACTOR_LOCKOUT = {
+  enabled: true,
+  maxFailedAttempts: 10,
+  durationSeconds: 900,
+} as const;
+
+/** Better Auth 1.7.26's sign-in challenge cookie (`plugins/two-factor/constant.mjs`). */
+const TWO_FACTOR_COOKIE_NAME = 'two_factor';
+
+/** The endpoints that verify a 2FA code; on a sign-in challenge each failure counts to the lock. */
+const TWO_FACTOR_VERIFY_PATHS: ReadonlySet<string> = new Set([
+  '/two-factor/verify-totp',
+  '/two-factor/verify-backup-code',
+  '/two-factor/verify-otp',
+]);
+
+/** The endpoints that set `twoFactorEnabled: true` (enrollment), in Better Auth 1.7.26. */
+const TWO_FACTOR_ENABLE_PATHS: ReadonlySet<string> = new Set([
+  '/two-factor/enable',
+  '/two-factor/verify-totp',
+  '/two-factor/verify-otp',
+]);
+
+const NON_LINK_PROVIDER = 'credential';
+
+/**
+ * A provider id taken from the request (the callback path) is stored only
+ * when it looks like one, so a client cannot put arbitrary text (an email, say) in metadata.
+ */
+function providerIdFrom(value: unknown): string {
+  return typeof value === 'string' && /^[a-z0-9_-]{1,32}$/.test(value) ? value : 'unknown';
+}
+
 export function createBetterAuth(config: BetterAuthConfig) {
   const isProduction = config.nodeEnv === 'production';
+  const audit = createAuthAuditRecorder({ auditLog: config.auditLog, logger: config.logger });
+
+  /** Whether the user's 2FA is locked right now (`two_factor.locked_until` in the future). */
+  async function isTwoFactorLocked(userId: string): Promise<boolean> {
+    const [row] = await config.db
+      .select({ lockedUntil: twoFactorTable.lockedUntil })
+      .from(twoFactorTable)
+      .where(eq(twoFactorTable.userId, userId))
+      .limit(1);
+    return row?.lockedUntil != null && row.lockedUntil.getTime() > Date.now();
+  }
 
   /**
    * Sends an auth email. On failure logs exactly one line (user id, error code and message, no
@@ -113,6 +165,16 @@ export function createBetterAuth(config: BetterAuthConfig) {
       enabled: true,
       requireEmailVerification: true,
       revokeSessionsOnPasswordReset: true,
+      // Runs after the token is consumed and the password changed (`api/routes/password.mjs`).
+      async onPasswordReset({ user }) {
+        await audit.record(AUTHN_AUDIT_ACTIONS.passwordResetCompleted, () => ({
+          action: AUTHN_AUDIT_ACTIONS.passwordResetCompleted,
+          actorType: 'user',
+          actorUserId: user.id,
+          targetId: user.id,
+          outcome: 'success',
+        }));
+      },
       async sendResetPassword({ user, url }) {
         await deliver('password reset', user.id, {
           to: user.email,
@@ -125,6 +187,16 @@ export function createBetterAuth(config: BetterAuthConfig) {
     emailVerification: {
       sendOnSignUp: true,
       autoSignInAfterVerification: true,
+      // Not called for an already verified user (a repeated link), so one row per verification.
+      async afterEmailVerification(user) {
+        await audit.record(AUTHN_AUDIT_ACTIONS.emailVerified, () => ({
+          action: AUTHN_AUDIT_ACTIONS.emailVerified,
+          actorType: 'user',
+          actorUserId: user.id,
+          targetId: user.id,
+          outcome: 'success',
+        }));
+      },
       async sendVerificationEmail({ user, url }) {
         await deliver('verification', user.id, {
           to: user.email,
@@ -151,6 +223,180 @@ export function createBetterAuth(config: BetterAuthConfig) {
     onAPIError: {
       errorURL: `${config.webOrigin}/login`,
     },
+    // Audit hooks. Better Auth runs every database `after` hook after its own transaction commits
+    // (`queueAfterTransactionHook`), so all audit rows are written after commit, never in it.
+    // Every hook body runs inside `audit.record`, which never throws: a failure here must not
+    // turn a saved change into an error response.
+    databaseHooks: {
+      user: {
+        create: {
+          async after(user) {
+            // A user's first account in the same request is a sign-up, not a link.
+            currentAuthRequestState()?.createdUserIds.add(user.id);
+          },
+        },
+        update: {
+          async after(user, context) {
+            const path = context?.path;
+            if (path && TWO_FACTOR_ENABLE_PATHS.has(path) && user.twoFactorEnabled === true) {
+              await audit.record(AUTHN_AUDIT_ACTIONS.twoFactorEnabled, () => ({
+                action: AUTHN_AUDIT_ACTIONS.twoFactorEnabled,
+                actorType: 'user',
+                actorUserId: user.id,
+                targetId: user.id,
+                outcome: 'success',
+              }));
+            } else if (path === '/two-factor/disable' && user.twoFactorEnabled === false) {
+              await audit.record(AUTHN_AUDIT_ACTIONS.twoFactorDisabled, () => {
+                // The session user was read from the database before the update (no cookie
+                // cache), so it holds the previous value.
+                const wasEnabled = context?.context.session?.user.twoFactorEnabled;
+                return {
+                  action: AUTHN_AUDIT_ACTIONS.twoFactorDisabled,
+                  actorType: 'user',
+                  actorUserId: user.id,
+                  targetId: user.id,
+                  outcome: wasEnabled === false ? 'noop' : 'success',
+                };
+              });
+            }
+          },
+        },
+      },
+      account: {
+        create: {
+          async after(account) {
+            await audit.record(AUTHN_AUDIT_ACTIONS.oauthLinked, () => {
+              if (account.providerId === NON_LINK_PROVIDER) return null;
+              if (currentAuthRequestState()?.createdUserIds.has(account.userId)) return null;
+              return {
+                action: AUTHN_AUDIT_ACTIONS.oauthLinked,
+                actorType: 'user',
+                actorUserId: account.userId,
+                targetId: account.userId,
+                outcome: 'success',
+                metadata: { provider: account.providerId },
+              };
+            });
+          },
+        },
+        delete: {
+          async after(account) {
+            await audit.record(AUTHN_AUDIT_ACTIONS.oauthUnlinked, () => {
+              if (account.providerId === NON_LINK_PROVIDER) return null;
+              return {
+                action: AUTHN_AUDIT_ACTIONS.oauthUnlinked,
+                actorType: 'user',
+                actorUserId: account.userId,
+                targetId: account.userId,
+                outcome: 'success',
+                metadata: { provider: account.providerId },
+              };
+            });
+          },
+        },
+      },
+      verification: {
+        create: {
+          async after(verification) {
+            // A reset request stores `reset-password:<token>` with the user id as the value
+            // (`api/routes/password.mjs`). An unknown email stores nothing, so writes no row.
+            // The identifier holds the token: never copy it into the entry.
+            await audit.record(AUTHN_AUDIT_ACTIONS.passwordResetRequested, () => {
+              if (!verification.identifier.startsWith('reset-password:')) return null;
+              return {
+                action: AUTHN_AUDIT_ACTIONS.passwordResetRequested,
+                actorType: 'user',
+                actorUserId: null,
+                targetId: verification.value,
+                outcome: 'success',
+              };
+            });
+          },
+        },
+      },
+    },
+    hooks: {
+      before: createAuthMiddleware(async (ctx) => {
+        if (!TWO_FACTOR_VERIFY_PATHS.has(ctx.path)) return;
+        // Remember whether the challenge's user was already locked, so `after` writes a lockout
+        // row only for the request that locked it.
+        await audit.record(AUTHN_AUDIT_ACTIONS.twoFactorLockedOut, async () => {
+          const state = currentAuthRequestState();
+          if (!state) return null;
+          const cookie = ctx.context.createAuthCookie(TWO_FACTOR_COOKIE_NAME);
+          const signed = await ctx.getSignedCookie(cookie.name, ctx.context.secret);
+          if (!signed) return null;
+          const challenge = await ctx.context.internalAdapter.findVerificationValue(signed);
+          if (!challenge) return null;
+          state.twoFactorAttempt = {
+            userId: challenge.value,
+            wasLocked: await isTwoFactorLocked(challenge.value),
+          };
+          return null;
+        });
+      }),
+      after: createAuthMiddleware(async (ctx) => {
+        const returned = ctx.context.returned;
+        if (TWO_FACTOR_VERIFY_PATHS.has(ctx.path)) {
+          await audit.record(AUTHN_AUDIT_ACTIONS.twoFactorLockedOut, async () => {
+            const attempt = currentAuthRequestState()?.twoFactorAttempt;
+            if (!attempt || attempt.wasLocked || !isAPIError(returned)) return null;
+            if (returned.body?.code === 'ACCOUNT_TEMPORARILY_LOCKED') return null;
+            if (!(await isTwoFactorLocked(attempt.userId))) return null;
+            return {
+              action: AUTHN_AUDIT_ACTIONS.twoFactorLockedOut,
+              actorType: 'system',
+              actorUserId: null,
+              targetId: attempt.userId,
+              outcome: 'success',
+              metadata: {
+                maxFailedAttempts: TWO_FACTOR_LOCKOUT.maxFailedAttempts,
+                durationSeconds: TWO_FACTOR_LOCKOUT.durationSeconds,
+              },
+            };
+          });
+        } else if (ctx.path === '/callback/:id') {
+          await audit.record(AUTHN_AUDIT_ACTIONS.oauthLinked, () => {
+            const location = ctx.context.responseHeaders?.get('location');
+            if (!location) return null;
+            const error = new URL(location, config.baseUrl).searchParams.get('error');
+            if (error !== 'account_not_linked') return null;
+            // The refused user is not known here; finding them would mean reading the profile.
+            return {
+              action: AUTHN_AUDIT_ACTIONS.oauthLinked,
+              actorType: 'user',
+              actorUserId: null,
+              targetId: null,
+              outcome: 'rejected',
+              metadata: { provider: providerIdFrom(ctx.params?.id), reason: error },
+            };
+          });
+        } else if (ctx.path === '/unlink-account') {
+          await audit.record(AUTHN_AUDIT_ACTIONS.oauthUnlinked, async () => {
+            if (!isAPIError(returned)) return null;
+            if (returned.body?.code !== 'FAILED_TO_UNLINK_LAST_ACCOUNT') return null;
+            const userId = ctx.context.session?.user.id ?? null;
+            // The body names the account row (`accountId`), not the provider; take the
+            // provider from the user's own account with that id.
+            const accountId = (ctx.body as { accountId?: unknown } | undefined)?.accountId;
+            const accounts = userId ? await ctx.context.internalAdapter.findAccounts(userId) : [];
+            const provider = accounts.find((row) => row.id === accountId)?.providerId;
+            return {
+              action: AUTHN_AUDIT_ACTIONS.oauthUnlinked,
+              actorType: 'user',
+              actorUserId: userId,
+              targetId: userId,
+              outcome: 'rejected',
+              metadata: {
+                provider: provider ?? 'unknown',
+                reason: 'FAILED_TO_UNLINK_LAST_ACCOUNT',
+              },
+            };
+          });
+        }
+      }),
+    },
     rateLimit: {
       enabled: config.rateLimitEnabled,
       storage: 'database',
@@ -162,11 +408,7 @@ export function createBetterAuth(config: BetterAuthConfig) {
     plugins: [
       twoFactor({
         issuer: 'Alias',
-        accountLockout: {
-          enabled: true,
-          maxFailedAttempts: 10,
-          durationSeconds: 900,
-        },
+        accountLockout: TWO_FACTOR_LOCKOUT,
       }),
     ],
   });

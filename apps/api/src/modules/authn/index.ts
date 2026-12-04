@@ -1,11 +1,14 @@
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import type { AuditLogPort } from '../../shared/audit.js';
 import type { Logger } from '../../shared/logger.js';
 import type { MailerPort } from '../../shared/ports.js';
 import type { AuthUserLookupPort, SessionResolverPort } from './domain/ports.js';
+import { runWithAuthRequestState } from './infrastructure/auth-audit.js';
 import { createBetterAuth } from './infrastructure/better-auth.js';
 import { createBetterAuthSessionResolver } from './infrastructure/session-resolver.js';
 import { createDrizzleAuthUserLookup } from './infrastructure/user-lookup-repository.js';
 
+export { AUTHN_AUDIT_ACTIONS, type AuthnAuditAction } from './domain/audit-events.js';
 export type {
   AuthUserLookupPort,
   SessionResolveOptions,
@@ -19,7 +22,12 @@ export { createAuthRouter } from './http/routes.js';
 export interface AuthnInfrastructure {
   sessionResolver: SessionResolverPort;
   userLookup: AuthUserLookupPort;
-  handleAuthRequest: (request: Request) => Promise<Response>;
+  /** Better Auth's handler. `requestId` reaches the audit rows the request writes. */
+  handleAuthRequest: (request: Request, context: AuthRequestContext) => Promise<Response>;
+}
+
+export interface AuthRequestContext {
+  requestId: string | null;
 }
 
 export function createAuthnInfrastructure(config: {
@@ -34,6 +42,7 @@ export function createAuthnInfrastructure(config: {
   googleClientId?: string;
   googleClientSecret?: string;
   rateLimitEnabled: boolean;
+  auditLog: AuditLogPort;
 }): AuthnInfrastructure {
   const auth = createBetterAuth(config);
   const sessionResolver = createBetterAuthSessionResolver(auth);
@@ -42,6 +51,7 @@ export function createAuthnInfrastructure(config: {
   return {
     sessionResolver,
     userLookup,
-    handleAuthRequest: (request: Request) => auth.handler(request),
+    handleAuthRequest: (request, context) =>
+      runWithAuthRequestState(context.requestId, () => auth.handler(request)),
   };
 }

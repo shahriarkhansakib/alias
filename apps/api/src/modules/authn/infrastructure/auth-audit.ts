@@ -1,0 +1,74 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { AuditLogPort } from '../../../shared/audit.js';
+import type { Logger } from '../../../shared/logger.js';
+import type { AuthnAuditAction, AuthnAuditEvent } from '../domain/audit-events.js';
+
+/**
+ * What one `/api/auth/*` request carries to Better Auth's hooks. Better Auth sees only the raw
+ * `Request`, so the request id travels in an `AsyncLocalStorage`; its hooks run in the same
+ * async context as the handler, the after-commit database hooks included.
+ */
+export interface AuthRequestState {
+  requestId: string | null;
+  /** Users created in this request: their first account is a sign-up, not a link. */
+  createdUserIds: Set<string>;
+  /** Set by `hooks.before` on the 2FA verify paths: the challenge's user and its lock state. */
+  twoFactorAttempt?: { userId: string; wasLocked: boolean };
+}
+
+const authRequestStorage = new AsyncLocalStorage<AuthRequestState>();
+
+export function runWithAuthRequestState<T>(requestId: string | null, fn: () => T): T {
+  return authRequestStorage.run({ requestId, createdUserIds: new Set() }, fn);
+}
+
+/** The current request's state, or `undefined` outside a request (server-side `auth.api.*`). */
+export function currentAuthRequestState(): AuthRequestState | undefined {
+  return authRequestStorage.getStore();
+}
+
+export interface AuthAuditRecorder {
+  /**
+   * Runs `build` and appends the event it returns (nothing when it returns `null`). Never
+   * throws: anything that fails in `build` or in the write is logged once, without personal
+   * data, so the auth flow it observes always answers as it would without auditing.
+   */
+  record(
+    action: AuthnAuditAction,
+    build: () => AuthnAuditEvent | null | Promise<AuthnAuditEvent | null>,
+  ): Promise<void>;
+}
+
+export function createAuthAuditRecorder(deps: {
+  auditLog: AuditLogPort;
+  logger: Logger;
+}): AuthAuditRecorder {
+  return {
+    async record(action, build) {
+      try {
+        const event = await build();
+        if (!event) return;
+        await deps.auditLog.append({
+          action: event.action,
+          actorType: event.actorType,
+          actorUserId: event.actorUserId,
+          targetType: 'user',
+          targetId: event.targetId,
+          outcome: event.outcome,
+          requestId: currentAuthRequestState()?.requestId ?? null,
+          ...(event.metadata ? { metadata: event.metadata } : {}),
+        });
+      } catch (error) {
+        const code =
+          typeof error === 'object' && error !== null && 'code' in error
+            ? String(error.code)
+            : null;
+        const reason = error instanceof Error && error.message ? error.message : String(error);
+        deps.logger.error(
+          { action, code, requestId: currentAuthRequestState()?.requestId ?? null },
+          `Failed to write auth audit row: ${reason}`,
+        );
+      }
+    },
+  };
+}

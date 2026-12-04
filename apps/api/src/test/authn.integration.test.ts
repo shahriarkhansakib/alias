@@ -1,9 +1,11 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, like } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApiApp } from '../app.js';
 import { type AppContainer, createContainer } from '../composition/container.js';
 import { resetLocalDatabase } from '../db/reset-schema.js';
-import { account, session, twoFactor, user, verification } from '../db/schema.js';
+import { account, auditLogs, session, twoFactor, user, verification } from '../db/schema.js';
+import { AUTHN_AUDIT_ACTIONS } from '../modules/authn/index.js';
+import type { AuditLogPort } from '../shared/audit.js';
 import { loadEnv } from '../shared/env.js';
 import type { EmailMessage, MailerPort } from '../shared/ports.js';
 import { openTestDatabase, type TestDatabase } from './database.js';
@@ -65,20 +67,31 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
     },
   };
 
+  /** An audit log whose every write fails, to prove auditing never breaks an auth flow. */
+  const failingAuditLog: AuditLogPort = {
+    async append() {
+      throw Object.assign(new Error('audit store unavailable'), { code: 'TEST_AUDIT_DOWN' });
+    },
+  };
+
   let container: AppContainer;
   let rateLimitedContainer: AppContainer;
+  let failingAuditContainer: AppContainer;
   let database: TestDatabase;
   let app: ApiApp;
   let rateLimitedApp: ApiApp;
+  let failingAuditApp: ApiApp;
 
   beforeAll(async () => {
     await resetLocalDatabase(env.databaseUrl);
     container = createContainer(env, { mailer });
     // A second container with rate limits on, so only the 429 tests ever see a limit.
     rateLimitedContainer = createContainer(env, { mailer, rateLimitEnabled: true });
+    failingAuditContainer = createContainer(env, { mailer, auditLog: failingAuditLog });
     database = openTestDatabase(env);
     app = createApiApp(container).app;
     rateLimitedApp = createApiApp(rateLimitedContainer).app;
+    failingAuditApp = createApiApp(failingAuditContainer).app;
   });
 
   afterEach(() => {
@@ -88,6 +101,7 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
 
   afterAll(async () => {
     // Optional chaining: if beforeAll failed, its error stays the one reported.
+    await failingAuditContainer?.close();
     await rateLimitedContainer?.close();
     await container?.close();
     await database?.close();
@@ -152,14 +166,41 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
     return (await app.request('/api/v1/me', { headers: { cookie } })).status;
   }
 
-  /** Requests a password reset and returns the token from the email. */
-  async function requestResetToken(email: string): Promise<string> {
+  /** Requests a password reset and returns the token from the email, and the request id. */
+  async function requestReset(
+    email: string,
+    target: ApiApp = app,
+  ): Promise<{ token: string; requestId: string | null }> {
     const since = sentEmails.length;
-    const res = await post('/api/auth/request-password-reset', { email, redirectTo: '/login' });
+    const res = await post(
+      '/api/auth/request-password-reset',
+      { email, redirectTo: '/login' },
+      { target },
+    );
     expect(res.status).toBe(200);
     const token = linkIn(lastEmailTo(email, since)).pathname.split('/').pop();
     if (!token) throw new Error('Expected a reset token');
-    return token;
+    return { token, requestId: res.headers.get('x-request-id') };
+  }
+
+  async function requestResetToken(email: string): Promise<string> {
+    return (await requestReset(email)).token;
+  }
+
+  /** The audit rows for `action`, optionally only those about one target user. */
+  async function auditRows(action: string, targetId?: string | null) {
+    const rows = await database.db.select().from(auditLogs).where(eq(auditLogs.action, action));
+    return targetId === undefined ? rows : rows.filter((row) => row.targetId === targetId);
+  }
+
+  /** Asserts exactly one row for `action` about `targetId`, and returns it. */
+  async function onlyAuditRow(action: string, targetId: string) {
+    const rows = await auditRows(action, targetId);
+    expect(rows).toHaveLength(1);
+    const [row] = rows;
+    if (!row) throw new Error(`Expected an audit row for ${action}`);
+    expect(row.targetType).toBe('user');
+    return row;
   }
 
   async function userId(email: string): Promise<string> {
@@ -241,6 +282,13 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
 
   /** Enables TOTP 2FA for a verified user; returns the TOTP secret. */
   async function enableTwoFactor(email: string): Promise<string> {
+    return (await enableTwoFactorSession(email)).secret;
+  }
+
+  /** Enables TOTP 2FA; returns the secret, the confirming response and the new session cookie. */
+  async function enableTwoFactorSession(
+    email: string,
+  ): Promise<{ secret: string; cookie: string; confirm: Response }> {
     let cookie = await sessionCookie(email);
     const enable = await post('/api/auth/two-factor/enable', { password: PASSWORD }, { cookie });
     expect(enable.status).toBe(200);
@@ -252,7 +300,7 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
       { cookie },
     );
     expect(confirm.status).toBe(200);
-    return secret;
+    return { secret, cookie: mergeCookies(cookie, confirm), confirm };
   }
 
   /** Signs in a 2FA user; returns the cookie for the pending two-factor challenge. */
@@ -305,6 +353,107 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
       expect(await me(cookie)).toBe(200);
     });
 
+    it('audits a password reset request and its completion with the request id', async () => {
+      const email = 'audit-reset@example.com';
+      await signUpVerified(email);
+      const id = await userId(email);
+
+      const { token, requestId } = await requestReset(email);
+      const requested = await onlyAuditRow(AUTHN_AUDIT_ACTIONS.passwordResetRequested, id);
+      expect(requested).toMatchObject({
+        actorType: 'user',
+        actorUserId: null,
+        outcome: 'success',
+        requestId,
+        metadata: null,
+      });
+      expect(requestId).toBeTruthy();
+
+      const reset = await post('/api/auth/reset-password', { newPassword: 'Audited123!', token });
+      expect(reset.status).toBe(200);
+      const completed = await onlyAuditRow(AUTHN_AUDIT_ACTIONS.passwordResetCompleted, id);
+      expect(completed).toMatchObject({
+        actorType: 'user',
+        actorUserId: id,
+        outcome: 'success',
+        requestId: reset.headers.get('x-request-id'),
+      });
+    });
+
+    it('audits an email verification', async () => {
+      const email = 'audit-verify@example.com';
+      const verified = await verify(await signUp(email));
+      expect(verified.status).toBeLessThan(400);
+
+      const row = await onlyAuditRow(AUTHN_AUDIT_ACTIONS.emailVerified, await userId(email));
+      expect(row).toMatchObject({
+        actorType: 'user',
+        actorUserId: await userId(email),
+        outcome: 'success',
+        requestId: verified.headers.get('x-request-id'),
+      });
+    });
+
+    it('audits enabling and disabling 2FA', async () => {
+      const email = 'audit-2fa@example.com';
+      await signUpVerified(email);
+      const id = await userId(email);
+
+      const { cookie, confirm } = await enableTwoFactorSession(email);
+      expect(await onlyAuditRow(AUTHN_AUDIT_ACTIONS.twoFactorEnabled, id)).toMatchObject({
+        actorType: 'user',
+        actorUserId: id,
+        outcome: 'success',
+        requestId: confirm.headers.get('x-request-id'),
+      });
+
+      const disable = await post(
+        '/api/auth/two-factor/disable',
+        { password: PASSWORD },
+        { cookie },
+      );
+      expect(disable.status).toBe(200);
+      expect(await onlyAuditRow(AUTHN_AUDIT_ACTIONS.twoFactorDisabled, id)).toMatchObject({
+        actorType: 'user',
+        actorUserId: id,
+        outcome: 'success',
+        requestId: disable.headers.get('x-request-id'),
+      });
+    });
+
+    it('audits linking and unlinking Google, with the provider only', async () => {
+      const email = 'audit-link@example.com';
+      await signUpVerified(email);
+      const id = await userId(email);
+
+      const callback = await completeGoogleSignIn(email, 'google-sub-audit-link');
+      expect(callback.headers.get('location')).not.toContain('error=');
+      expect(await onlyAuditRow(AUTHN_AUDIT_ACTIONS.oauthLinked, id)).toMatchObject({
+        actorType: 'user',
+        actorUserId: id,
+        outcome: 'success',
+        requestId: callback.headers.get('x-request-id'),
+        metadata: { provider: 'google' },
+      });
+
+      vi.restoreAllMocks();
+      const cookie = await sessionCookie(email);
+      const [google] = await database.db
+        .select()
+        .from(account)
+        .where(and(eq(account.userId, id), eq(account.providerId, 'google')));
+      const unlink = await post('/api/auth/unlink-account', { accountId: google?.id }, { cookie });
+      expect(unlink.status).toBe(200);
+      expect(await providersOf(email)).toEqual(['credential']);
+      expect(await onlyAuditRow(AUTHN_AUDIT_ACTIONS.oauthUnlinked, id)).toMatchObject({
+        actorType: 'user',
+        actorUserId: id,
+        outcome: 'success',
+        requestId: unlink.headers.get('x-request-id'),
+        metadata: { provider: 'google' },
+      });
+    });
+
     it('starts Google sign-in with a Google URL that returns to our callback', async () => {
       const { authorizationUrl, cookie } = await startGoogleSignIn();
       expect(authorizationUrl.origin).toBe('https://accounts.google.com');
@@ -348,6 +497,62 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
       expect(responses[2]).toEqual(responses[0]);
       // Only the account that still needs it gets an email.
       expect(sentEmails.slice(since).map((m) => m.to)).toEqual([pendingEmail]);
+    });
+
+    it('writes no reset row for an unknown email and answers exactly as for a known one', async () => {
+      const known = 'audit-reset-known@example.com';
+      await signUpVerified(known);
+      const before = (await auditRows(AUTHN_AUDIT_ACTIONS.passwordResetRequested)).length;
+
+      const unknown = await post('/api/auth/request-password-reset', {
+        email: 'audit-nobody@example.com',
+        redirectTo: '/login',
+      });
+      expect(unknown.status).toBe(200);
+      expect(await auditRows(AUTHN_AUDIT_ACTIONS.passwordResetRequested)).toHaveLength(before);
+
+      const knownRes = await post('/api/auth/request-password-reset', {
+        email: known,
+        redirectTo: '/login',
+      });
+      expect(await knownRes.json()).toEqual(await unknown.json());
+      expect(await auditRows(AUTHN_AUDIT_ACTIONS.passwordResetRequested)).toHaveLength(before + 1);
+    });
+
+    it('writes one verified row when the same verification link is used twice', async () => {
+      const email = 'audit-verify-twice@example.com';
+      const link = await signUp(email);
+      expect((await verify(link)).status).toBeLessThan(400);
+      expect((await verify(link)).status).toBeLessThan(400);
+
+      expect(await auditRows(AUTHN_AUDIT_ACTIONS.emailVerified, await userId(email))).toHaveLength(
+        1,
+      );
+    });
+
+    it('writes no linked row for a Google sign-up of a new user', async () => {
+      const email = 'audit-google-signup@example.com';
+      const callback = await completeGoogleSignIn(email, 'google-sub-audit-signup');
+      expect(callback.headers.get('location')).not.toContain('error=');
+
+      expect(await providersOf(email)).toEqual(['google']);
+      expect(await auditRows(AUTHN_AUDIT_ACTIONS.oauthLinked, await userId(email))).toHaveLength(0);
+    });
+
+    it('audits disabling 2FA that is already off as a noop', async () => {
+      const email = 'audit-2fa-noop@example.com';
+      await signUpVerified(email);
+      const cookie = await sessionCookie(email);
+
+      const disable = await post(
+        '/api/auth/two-factor/disable',
+        { password: PASSWORD },
+        { cookie },
+      );
+      expect(disable.status).toBe(200);
+      expect(
+        await onlyAuditRow(AUTHN_AUDIT_ACTIONS.twoFactorDisabled, await userId(email)),
+      ).toMatchObject({ outcome: 'noop', actorUserId: await userId(email) });
     });
 
     it('links Google to a verified local account with the same email, storing tokens encrypted', async () => {
@@ -465,11 +670,28 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
       const email = 'link-unverified@example.com';
       await signUp(email);
 
+      const before = await auditRows(AUTHN_AUDIT_ACTIONS.oauthLinked, null);
+
       const callback = await completeGoogleSignIn(email, 'google-sub-unverified');
       expect(callback.status).toBe(302);
       expect(callback.headers.get('location')).toContain('error=account_not_linked');
       expect(callback.headers.getSetCookie().join(';')).not.toContain('session_token=');
       expect(await providersOf(email)).toEqual(['credential']);
+
+      const rejected = (await auditRows(AUTHN_AUDIT_ACTIONS.oauthLinked, null)).filter(
+        (row) => row.requestId === callback.headers.get('x-request-id'),
+      );
+      expect(rejected).toHaveLength(1);
+      expect(rejected[0]).toMatchObject({
+        actorType: 'user',
+        actorUserId: null,
+        targetType: 'user',
+        outcome: 'rejected',
+        metadata: { provider: 'google', reason: 'account_not_linked' },
+      });
+      expect(await auditRows(AUTHN_AUDIT_ACTIONS.oauthLinked, null)).toHaveLength(
+        before.length + 1,
+      );
     });
 
     it('refuses to unlink the last sign-in method', async () => {
@@ -485,6 +707,15 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
       expect(res.status).toBe(400);
       expect(((await res.json()) as { code: string }).code).toBe('FAILED_TO_UNLINK_LAST_ACCOUNT');
       expect(await providersOf(email)).toEqual(['credential']);
+
+      const id = await userId(email);
+      expect(await onlyAuditRow(AUTHN_AUDIT_ACTIONS.oauthUnlinked, id)).toMatchObject({
+        actorType: 'user',
+        actorUserId: id,
+        outcome: 'rejected',
+        requestId: res.headers.get('x-request-id'),
+        metadata: { provider: 'credential', reason: 'FAILED_TO_UNLINK_LAST_ACCOUNT' },
+      });
     });
 
     // Every request here comes from the same client IP: with no forwarded IP, Better Auth falls
@@ -585,6 +816,94 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
       expect(locked.status).toBe(429);
       expect(((await locked.json()) as { code: string }).code).toBe('ACCOUNT_TEMPORARILY_LOCKED');
       expect(mergeCookies('', locked)).not.toContain('session_token=');
+
+      // Sequential attempts: exactly one row, and the locked attempt above adds none.
+      const id = await userId(email);
+      expect(await onlyAuditRow(AUTHN_AUDIT_ACTIONS.twoFactorLockedOut, id)).toMatchObject({
+        actorType: 'system',
+        actorUserId: null,
+        outcome: 'success',
+        metadata: { maxFailedAttempts: 10, durationSeconds: 900 },
+      });
+    });
+
+    it('audits a lockout reached by concurrent bad codes at least once', async () => {
+      const email = 'totp-lockout-concurrent@example.com';
+      await signUpVerified(email);
+      const secret = await enableTwoFactor(email);
+      const badCode = generateTotpCode(secret) === '000000' ? '111111' : '000000';
+
+      // One challenge per attempt, so the per-challenge limit of 5 plays no part.
+      const cookies: string[] = [];
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        cookies.push(await twoFactorChallenge(email));
+      }
+      const results = await Promise.all(
+        cookies.map((cookie) =>
+          post('/api/auth/two-factor/verify-totp', { code: badCode }, { cookie }),
+        ),
+      );
+      for (const res of results) expect([401, 429]).toContain(res.status);
+
+      const id = await userId(email);
+      const [row] = await database.db.select().from(twoFactor).where(eq(twoFactor.userId, id));
+      expect(row?.lockedUntil?.getTime()).toBeGreaterThan(Date.now());
+      expect(
+        (await auditRows(AUTHN_AUDIT_ACTIONS.twoFactorLockedOut, id)).length,
+      ).toBeGreaterThanOrEqual(1);
+    });
+
+    it('keeps each flow working and logs once when the audit log cannot be written', async () => {
+      const logged = vi.spyOn(failingAuditContainer.logger, 'error');
+      const email = 'audit-failing@example.com';
+      await signUpVerified(email);
+
+      // databaseHooks: the reset request.
+      const { token } = await requestReset(email, failingAuditApp);
+      // emailAndPassword.onPasswordReset: the reset completion.
+      const reset = await post(
+        '/api/auth/reset-password',
+        { newPassword: 'StillWorks123!', token },
+        { target: failingAuditApp },
+      );
+      expect(reset.status).toBe(200);
+      // hooks.after: the refused unlink.
+      const signedIn = await post(
+        '/api/auth/sign-in/email',
+        { email, password: 'StillWorks123!' },
+        { target: failingAuditApp },
+      );
+      expect(signedIn.status).toBe(200);
+      const [credential] = await database.db
+        .select()
+        .from(account)
+        .where(eq(account.userId, await userId(email)));
+      const unlink = await post(
+        '/api/auth/unlink-account',
+        { accountId: credential?.id },
+        { cookie: mergeCookies('', signedIn), target: failingAuditApp },
+      );
+      expect(unlink.status).toBe(400);
+
+      const actions = logged.mock.calls.map(([fields]) => (fields as { action?: string }).action);
+      expect(actions).toEqual([
+        AUTHN_AUDIT_ACTIONS.passwordResetRequested,
+        AUTHN_AUDIT_ACTIONS.passwordResetCompleted,
+        AUTHN_AUDIT_ACTIONS.oauthUnlinked,
+      ]);
+      for (const [fields] of logged.mock.calls) {
+        expect(fields).toMatchObject({ code: 'TEST_AUDIT_DOWN' });
+        expect(JSON.stringify(fields)).not.toContain('@');
+      }
+    });
+
+    it('never puts an email in the metadata of an authn audit row', async () => {
+      const rows = await database.db
+        .select()
+        .from(auditLogs)
+        .where(like(auditLogs.action, 'authn.%'));
+      expect(rows.length).toBeGreaterThan(0);
+      for (const row of rows) expect(JSON.stringify(row.metadata ?? {})).not.toContain('@');
     });
   });
 });

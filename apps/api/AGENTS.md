@@ -163,6 +163,9 @@ module may take it, `authn` included, without importing another module.
   appends the `rejected` entry without `tx`, so it commits on its own, then throws `domainError`.
   A check before any transaction (such as the role hierarchy) may simply `append(entry)` and throw.
 - `append` without `tx` writes on its own; use it only for rejections and one-off events.
+- `authn` is the exception to "same transaction": Better Auth owns its transactions and runs our
+  hooks after commit, so its security events are appended without `tx`, and a failed write is
+  logged, never thrown. See "Audit events" in `modules/authn/AGENTS.md`.
 - `shared/audit.ts` and `shared/unit-of-work.ts` are the shared kernel: every application layer
   imports them, so `pnpm lint:arch` holds them to the application-layer bans (no Hono, Drizzle,
   `pg`, Better Auth, nodemailer, pino, Scalar, `src/db`, `shared/http`, `shared/email`) plus no
