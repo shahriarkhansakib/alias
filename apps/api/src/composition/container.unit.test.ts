@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApiApp } from '../app.js';
 import * as authnBarrel from '../modules/authn/index.js';
 import * as authzBarrel from '../modules/authz/index.js';
+import type { AuditLogPort } from '../shared/audit.js';
 import { type AppEnvConfig, parseEnv } from '../shared/env.js';
 import type { MailerPort } from '../shared/ports.js';
 import { type AppContainer, createContainer } from './container.js';
@@ -57,10 +58,11 @@ describe('createContainer', () => {
 
       expect(container.env).toBe(env);
       expect(container.logger.level).toBe('silent');
-      expect(container.database.db).toBeDefined();
+      expect(container.database).not.toHaveProperty('db');
       expect(typeof container.database.ping).toBe('function');
       expect(typeof container.database.unitOfWork.runInTransaction).toBe('function');
       expect(typeof container.mailer.sendEmail).toBe('function');
+      expect(typeof container.auditLog.append).toBe('function');
       expect(typeof container.authn.handleAuthRequest).toBe('function');
       expect(container.authz.authorizationEngine).toBeDefined();
       expect(Object.keys(container.platformAdmin).sort()).toEqual([
@@ -92,6 +94,13 @@ describe('createContainer', () => {
       expect(authnBarrel.createAuthnInfrastructure).toHaveBeenCalledWith(
         expect.objectContaining({ mailer: noopMailer }),
       );
+    });
+
+    it('exposes the override audit log as the one the use cases get', () => {
+      const auditLog: AuditLogPort = { async append() {} };
+      const container = build(testEnv(), { auditLog });
+
+      expect(container.auditLog).toBe(auditLog);
     });
 
     it('lets the rateLimitEnabled override win over the env', () => {

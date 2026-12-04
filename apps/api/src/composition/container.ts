@@ -1,3 +1,4 @@
+import { createDrizzleAuditLog } from '../db/audit-log-repository.js';
 import { createDatabase } from '../db/client.js';
 import { type AuthnInfrastructure, createAuthnInfrastructure } from '../modules/authn/index.js';
 import { type AuthzInfrastructure, createAuthzInfrastructure } from '../modules/authz/index.js';
@@ -5,6 +6,7 @@ import {
   createPlatformAdminUseCases,
   type PlatformAdminUseCases,
 } from '../modules/platform-admin/index.js';
+import type { AuditLogPort } from '../shared/audit.js';
 import {
   createNodemailerMailer,
   DEVELOPMENT_SMTP_TIMEOUTS,
@@ -17,6 +19,8 @@ import type { MailerPort } from '../shared/ports.js';
 export interface ContainerOverrides {
   /** Replaces the nodemailer adapter, e.g. with a capturing mailer in tests. */
   mailer?: MailerPort;
+  /** Replaces the Drizzle audit log, e.g. with one that fails after writing in tests. */
+  auditLog?: AuditLogPort;
   /** Better Auth rate limiting. Default: `env.authRateLimitEnabled`. */
   rateLimitEnabled?: boolean;
   /** Platform 2FA policy when no settings row exists. Default: on, except in development. */
@@ -28,8 +32,14 @@ type Database = ReturnType<typeof createDatabase>;
 export interface AppContainer {
   env: AppEnvConfig;
   logger: Logger;
-  database: Pick<Database, 'db' | 'unitOfWork' | 'ping'>;
+  /**
+   * No raw Drizzle client: modules reach the database only through their own repositories and
+   * `unitOfWork`. Tests that need raw SQL open their own handle (`src/test/database.ts`).
+   */
+  database: Pick<Database, 'unitOfWork' | 'ping'>;
   mailer: MailerPort;
+  /** The shared, transaction-aware audit log. Any module may be given it, `authn` included. */
+  auditLog: AuditLogPort;
   authn: AuthnInfrastructure;
   authz: AuthzInfrastructure;
   platformAdmin: PlatformAdminUseCases;
@@ -45,8 +55,8 @@ export function createContainer(
   env: AppEnvConfig,
   overrides: ContainerOverrides = {},
 ): AppContainer {
-  // A silent logger prints nothing, so it skips the pino-pretty worker thread, which nothing
-  // would ever end (close() only ends the pool).
+  // A silent logger prints nothing, so it skips the pino-pretty worker thread. The worker is
+  // unref'd and never keeps the process alive; skipping it only saves a thread.
   const logger = createLogger(env.logLevel, {
     pretty: env.nodeEnv === 'development' && env.logLevel !== 'silent',
   });
@@ -63,6 +73,8 @@ export function createContainer(
       pass: env.smtpPass,
       timeouts: env.nodeEnv === 'development' ? DEVELOPMENT_SMTP_TIMEOUTS : undefined,
     });
+
+  const auditLog = overrides.auditLog ?? createDrizzleAuditLog(database.db);
 
   const authn = createAuthnInfrastructure({
     db: database.db,
@@ -85,7 +97,7 @@ export function createContainer(
     unitOfWork: database.unitOfWork,
     authorizationRepository: authz.authorizationRepository,
     authUserLookup: authn.userLookup,
-    auditLog: authz.auditLogRepository,
+    auditLog,
     isPlatformMfaRequired: authz.authorizationEngine.isPlatformMfaRequired,
   });
 
@@ -94,8 +106,9 @@ export function createContainer(
   return {
     env,
     logger,
-    database: { db: database.db, unitOfWork: database.unitOfWork, ping: database.ping },
+    database: { unitOfWork: database.unitOfWork, ping: database.ping },
     mailer,
+    auditLog,
     authn,
     authz,
     platformAdmin,

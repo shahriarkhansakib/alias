@@ -15,6 +15,7 @@ import { loadEnv } from '../shared/env.js';
 import { ConflictError, NotFoundError } from '../shared/errors.js';
 import { isUuidV7 } from '../shared/id.js';
 import type { EmailMessage, MailerPort } from '../shared/ports.js';
+import { openTestDatabase, type TestDatabase } from './database.js';
 import { extractSecretFromTotpUri, generateTotpCode } from './totp.js';
 
 const TRUSTED_ORIGIN = 'http://localhost:3000';
@@ -83,7 +84,7 @@ describe('Authn, Authz, Bootstrap & Platform Admin PostgreSQL 18 Integration', (
   };
 
   let container: AppContainer;
-  let database: AppContainer['database'];
+  let database: TestDatabase;
   let api: ReturnType<typeof createApiApp>;
   /** Containers built inside a test (other env or overrides); closed in afterAll. */
   const extraContainers: AppContainer[] = [];
@@ -132,13 +133,14 @@ describe('Authn, Authz, Bootstrap & Platform Admin PostgreSQL 18 Integration', (
   beforeAll(async () => {
     await resetLocalDatabase(env.databaseUrl);
     container = createContainer(env, { mailer: captureMailer });
-    database = container.database;
+    database = openTestDatabase(env);
     api = createApiApp(container);
   });
 
   afterAll(async () => {
     await Promise.all(extraContainers.map((extra) => extra.close()));
     await container.close();
+    await database.close();
   });
 
   it('registers with scrypt + UUIDv7, rejects unverified login, verifies with secure cookies, and protects duplicate email sign-up', async () => {

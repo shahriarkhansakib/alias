@@ -1,23 +1,13 @@
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { createAuthorizationEngine } from './application/authorization-engine.js';
-import type {
-  AuditLogPort,
-  AuthorizationEnginePort,
-  AuthorizationRepositoryPort,
-} from './domain/ports.js';
-import { createDrizzleAuditLogRepository } from './infrastructure/audit-log-repository.js';
+import type { AuthorizationEnginePort, AuthorizationRepositoryPort } from './domain/ports.js';
 import { createDrizzleAuthorizationRepository } from './infrastructure/authorization-repository.js';
 
 export { createAuthorizationEngine } from './application/authorization-engine.js';
 export { canManagePlatformRole } from './domain/policies.js';
-export type {
-  AuditLogPort,
-  AuthorizationEnginePort,
-  AuthorizationRepositoryPort,
-} from './domain/ports.js';
+export type { AuthorizationEnginePort, AuthorizationRepositoryPort } from './domain/ports.js';
 export type {
   AccessContext,
-  AuditLogEntry,
   AuthorizationScope,
   PlatformPermission,
   PlatformRoleAssignmentRecord,
@@ -36,7 +26,6 @@ export { createAccessContextRouter } from './http/routes.js';
 
 export interface AuthzInfrastructure {
   authorizationRepository: AuthorizationRepositoryPort;
-  auditLogRepository: AuditLogPort;
   authorizationEngine: AuthorizationEnginePort;
 }
 
@@ -45,14 +34,12 @@ export function createAuthzInfrastructure(
   options?: { defaultRequirePlatformMfa?: boolean },
 ): AuthzInfrastructure {
   const authorizationRepository = createDrizzleAuthorizationRepository(db);
-  const auditLogRepository = createDrizzleAuditLogRepository(db);
   const authorizationEngine = createAuthorizationEngine(authorizationRepository, {
     defaultRequirePlatformMfa: options?.defaultRequirePlatformMfa ?? true,
   });
 
   return {
     authorizationRepository,
-    auditLogRepository,
     authorizationEngine,
   };
 }

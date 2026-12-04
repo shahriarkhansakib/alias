@@ -40,7 +40,7 @@ describe('eslint-arch barrel-only imports outside modules/', () => {
     it('leaves imports inside a module to the per-layer rules', async () => {
       const messages = await restrictedImports(
         'apps/api/src/modules/authz/index.ts',
-        "import { createDrizzleAuditLogRepository } from './infrastructure/audit-log-repository.js';\n",
+        "import { createDrizzleAuthorizationRepository } from './infrastructure/authorization-repository.js';\n",
       );
       expect(messages).toEqual([]);
     });

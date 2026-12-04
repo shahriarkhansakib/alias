@@ -1,4 +1,19 @@
-import type { AuditLogEntry, AuditLogPort } from '../../authz/index.js';
+import type { TransactionContext } from './unit-of-work.js';
+
+export interface AuditLogEntry {
+  actorUserId: string | null;
+  actorType: 'admin' | 'user' | 'system';
+  action: string;
+  outcome: 'success' | 'rejected' | 'noop';
+  targetType: string;
+  targetId: string | null;
+  requestId: string | null;
+  metadata?: Record<string, unknown>;
+}
+
+export interface AuditLogPort {
+  append(entry: AuditLogEntry, tx?: TransactionContext): Promise<void>;
+}
 
 export class AuditRejectedError extends Error {
   readonly auditEntry: AuditLogEntry;

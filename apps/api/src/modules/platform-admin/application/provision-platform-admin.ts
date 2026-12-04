@@ -1,18 +1,18 @@
 import {
+  type AuditLogPort,
+  AuditRejectedError,
+  runWithRejectionAudit,
+} from '../../../shared/audit.js';
+import {
   ConflictError,
   ForbiddenError,
   InternalError,
   NotFoundError,
 } from '../../../shared/errors.js';
-import type { UnitOfWork } from '../../../shared/ports.js';
+import type { UnitOfWork } from '../../../shared/unit-of-work.js';
 import type { AuthUserLookupPort } from '../../authn/index.js';
-import {
-  type AuditLogPort,
-  type AuthorizationRepositoryPort,
-  canManagePlatformRole,
-} from '../../authz/index.js';
+import { type AuthorizationRepositoryPort, canManagePlatformRole } from '../../authz/index.js';
 import type { PlatformAdminRosterItem, ProvisionPlatformAdminInput } from '../domain/types.js';
-import { AuditRejectedError, runWithRejectionAudit } from './audit-rejection.js';
 
 export function createProvisionPlatformAdminUseCase(deps: {
   unitOfWork: UnitOfWork;

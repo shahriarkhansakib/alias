@@ -25,8 +25,10 @@ four layers (`platform-admin` has no `infrastructure/`; `authn` wraps Better Aut
    rules in their own files (like `authz/domain/policies.ts`).
 4. `application/<action>.ts`: one `create<Action>UseCase(deps)` factory per use case, receiving
    its ports through `deps`. Writes that matter run in `deps.unitOfWork.runInTransaction` and
-   append an audit entry through `AuditLogPort` (exported by `authz`) with the same `tx`.
+   append an audit entry through `AuditLogPort` (`shared/audit.ts`; the container passes
+   `container.auditLog`) with the same `tx`. See "Transactions and audit" in `apps/api/AGENTS.md`.
 5. `infrastructure/schema.ts` (if it owns tables) and Drizzle repositories implementing the ports.
+   Repositories pick their executor with `resolveExecutor(db, tx)` from `apps/api/src/db/executor.ts`.
    Re-export the tables from `apps/api/src/db/schema.ts`, then follow the `db-migration` skill.
 6. `http/routes.ts`: a `create<Name>Router(deps)` built with `createOpenAPIApp()` from
    `shared/http/openapi.ts`, using `createRoute` and request/response schemas from

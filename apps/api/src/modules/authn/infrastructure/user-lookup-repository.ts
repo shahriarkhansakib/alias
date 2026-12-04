@@ -1,16 +1,10 @@
 import { eq, inArray } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import type { TransactionContext } from '../../../shared/ports.js';
+import { resolveExecutor } from '../../../db/executor.js';
+import type { TransactionContext } from '../../../shared/unit-of-work.js';
 import type { AuthUserLookupPort } from '../domain/ports.js';
 import type { AuthUserRecord } from '../domain/types.js';
 import { user } from './schema.js';
-
-function resolveExecutor(
-  db: NodePgDatabase<Record<string, unknown>>,
-  tx?: TransactionContext,
-): NodePgDatabase<Record<string, unknown>> {
-  return (tx as unknown as NodePgDatabase<Record<string, unknown>> | undefined) ?? db;
-}
 
 export function createDrizzleAuthUserLookup(
   db: NodePgDatabase<Record<string, unknown>>,

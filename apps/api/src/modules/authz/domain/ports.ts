@@ -1,8 +1,7 @@
-import type { TransactionContext } from '../../../shared/ports.js';
+import type { TransactionContext } from '../../../shared/unit-of-work.js';
 import type { AuthenticatedIdentity } from '../../authn/index.js';
 import type {
   AccessContext,
-  AuditLogEntry,
   AuthorizationScope,
   PlatformPermission,
   PlatformRoleAssignmentRecord,
@@ -46,10 +45,6 @@ export interface AuthorizationRepositoryPort {
     input: UpsertPlatformSecuritySettingsInput,
     tx?: TransactionContext,
   ): Promise<PlatformSecuritySettingsRecord>;
-}
-
-export interface AuditLogPort {
-  append(entry: AuditLogEntry, tx?: TransactionContext): Promise<void>;
 }
 
 export interface AuthorizationEnginePort {

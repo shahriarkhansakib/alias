@@ -1,6 +1,7 @@
-import type { TransactionContext, UnitOfWork } from '../../shared/ports.js';
+import type { AuditLogPort } from '../../shared/audit.js';
+import type { TransactionContext, UnitOfWork } from '../../shared/unit-of-work.js';
 import type { AuthUserLookupPort } from '../authn/index.js';
-import type { AuditLogPort, AuthorizationRepositoryPort } from '../authz/index.js';
+import type { AuthorizationRepositoryPort } from '../authz/index.js';
 import { createBootstrapSuperAdminUseCase } from './application/bootstrap-super-admin.js';
 import { createGetPlatformStatusUseCase } from './application/get-platform-status.js';
 import { createListPlatformAdminsUseCase } from './application/list-platform-admins.js';
