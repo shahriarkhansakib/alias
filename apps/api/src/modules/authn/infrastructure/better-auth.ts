@@ -11,6 +11,8 @@ export interface BetterAuthConfig {
   db: NodePgDatabase<Record<string, unknown>>;
   secret: string;
   baseUrl: string;
+  /** The web app's origin; Better Auth's error redirects go to its `/login` page. */
+  webOrigin: string;
   trustedOrigins: string[];
   nodeEnv: 'development' | 'test' | 'production';
   mailer: MailerPort;
@@ -141,6 +143,14 @@ export function createBetterAuth(config: BetterAuthConfig) {
             },
           }
         : undefined,
+    // Errors Better Auth cannot send to the caller's `errorCallbackURL` (a Google callback with
+    // no or a bad `state`, account-linking failures) and its own `/api/auth/error` page redirect
+    // to the web login page, which maps `?error=` to fixed text. Without this, development renders
+    // Better Auth's error page, which shows `error_description` taken from the URL, and production
+    // redirects to `/?error=…`, where nothing reads it.
+    onAPIError: {
+      errorURL: `${config.webOrigin}/login`,
+    },
     rateLimit: {
       enabled: config.rateLimitEnabled,
       storage: 'database',

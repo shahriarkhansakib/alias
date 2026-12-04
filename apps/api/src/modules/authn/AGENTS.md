@@ -128,6 +128,14 @@ cookies).
   that never send a verified flag. Decided on #10.
   `requireLocalEmailVerified` is deprecated in 1.7.26: the next minor removes the option and makes
   the check permanent.
+- **Where OAuth errors go.** The web app's Google sign-in sets `errorCallbackURL: '/login'`.
+  Failures Better Auth cannot route to it (a callback with no or a bad `state`:
+  `state_not_found`, `state_mismatch`, `invalid_callback_request`; linking failures) use
+  `onAPIError.errorURL`, set to `<WEB_ORIGIN>/login` (the `webOrigin` config field). Better
+  Auth's own `/api/auth/error` page also redirects there instead of rendering. Without it,
+  development rendered that page with `error_description` taken from the URL, and production
+  redirected to `/?error=…`, which nothing reads. `/login` maps `?error=` to fixed text
+  (`apps/web/src/lib/auth-errors.ts`) and ignores `error_description`.
 - The last sign-in method cannot be unlinked (`allowUnlinkingAll: false`): `/unlink-account`
   answers 400 `FAILED_TO_UNLINK_LAST_ACCOUNT`.
 - OAuth access and refresh tokens are encrypted in `account` (`encryptOAuthTokens`, key derived

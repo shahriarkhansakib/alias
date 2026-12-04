@@ -26,6 +26,7 @@ export function createAuthnInfrastructure(config: {
   db: NodePgDatabase<Record<string, unknown>>;
   secret: string;
   baseUrl: string;
+  webOrigin: string;
   trustedOrigins: string[];
   nodeEnv: 'development' | 'test' | 'production';
   mailer: MailerPort;
