@@ -22,8 +22,9 @@ export interface BetterAuthConfig {
 
 /**
  * Per-endpoint rate limits (paths under `/api/auth`). Each one replaces Better Auth's built-in
- * rule for that path; every other path keeps the global 100 per 60 s. Listed in the authn
- * `AGENTS.md`; keep the two in step.
+ * rule for that path. Other paths keep Better Auth's built-in rules (`/change-password*` and
+ * `/change-email*` 3 per 10 s, `/forget-password*` 3 per 60 s), else the global 100 per 60 s.
+ * Listed in the authn `AGENTS.md`; keep the two in step.
  */
 export const AUTH_RATE_LIMIT_RULES = {
   '/sign-in/*': { window: 60, max: 10 },
@@ -91,7 +92,8 @@ export function createBetterAuth(config: BetterAuthConfig) {
       },
     },
     account: {
-      // Access, refresh and ID tokens are encrypted at rest (key derived from the secret).
+      // Access and refresh tokens are encrypted at rest (key derived from the secret). Better
+      // Auth 1.7.26 stores the ID token as is, despite its own option docs.
       encryptOAuthTokens: true,
       accountLinking: {
         enabled: true,

@@ -254,6 +254,21 @@ describe('env validation', () => {
       expect(message).not.toContain('"https://app.example"');
     });
 
+    it('reports an unparseable or wildcard origin once in production, not also as missing or http', () => {
+      const badUrl = errorMessage({ ...VALID, ...PRODUCTION_ORIGINS, WEB_ORIGIN: 'not a url' });
+      expect(badUrl).toContain('(1 problem)');
+      expect(badUrl).not.toContain('Not https');
+
+      const wildcard = errorMessage({
+        ...VALID,
+        ...PRODUCTION_ORIGINS,
+        TRUSTED_ORIGINS: 'https://*.app.example',
+      });
+      expect(wildcard).toContain('(1 problem)');
+      expect(wildcard).toContain('wildcards are not supported');
+      expect(wildcard).not.toContain('Missing');
+    });
+
     it('makes loadEnv print the report and exit with code 1, without a stack trace', () => {
       const result = spawnSync(
         process.execPath,

@@ -87,9 +87,10 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
   });
 
   afterAll(async () => {
-    await rateLimitedContainer.close();
-    await container.close();
-    await database.close();
+    // Optional chaining: if beforeAll failed, its error stays the one reported.
+    await rateLimitedContainer?.close();
+    await container?.close();
+    await database?.close();
   });
 
   async function post(
@@ -189,14 +190,21 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
 
   /**
    * Completes Google sign-in for `email`. Only Google's token endpoint is stubbed; the state,
-   * cookies and callback are Better Auth's own. Every other request goes to the real fetch.
+   * cookies and callback are Better Auth's own. Local requests go to the fetch saved before
+   * spying; any other host throws, so no test reaches a real third party.
    */
   async function completeGoogleSignIn(email: string, sub: string): Promise<Response> {
     const { authorizationUrl, cookie } = await startGoogleSignIn();
     const realFetch = globalThis.fetch;
+    let tokenRequests = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = input instanceof Request ? input.url : String(input);
-      if (url !== GOOGLE_TOKEN_ENDPOINT) return realFetch(input, init);
+      if (url !== GOOGLE_TOKEN_ENDPOINT) {
+        const { hostname } = new URL(url);
+        if (hostname === 'localhost' || hostname === '127.0.0.1') return realFetch(input, init);
+        throw new Error(`Unexpected network request in a test: ${url}`);
+      }
+      tokenRequests += 1;
       const now = Math.floor(Date.now() / 1000);
       return Response.json({
         access_token: `google-access-${sub}`,
@@ -218,9 +226,13 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
       });
     });
     const state = authorizationUrl.searchParams.get('state') ?? '';
-    return app.request(`/api/auth/callback/google?code=test-code&state=${state}`, {
+    const callback = await app.request(`/api/auth/callback/google?code=test-code&state=${state}`, {
       headers: { cookie },
     });
+    // The callback reached Google's (stubbed) token endpoint, so a refusal is Better Auth's
+    // linking decision, not a state or token-exchange failure.
+    expect(tokenRequests).toBe(1);
+    return callback;
   }
 
   /** Enables TOTP 2FA for a verified user; returns the TOTP secret. */
@@ -418,7 +430,7 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
 
       const callback = await completeGoogleSignIn(email, 'google-sub-unverified');
       expect(callback.status).toBe(302);
-      expect(callback.headers.get('location')).toContain('error=');
+      expect(callback.headers.get('location')).toContain('error=account_not_linked');
       expect(callback.headers.getSetCookie().join(';')).not.toContain('session_token=');
       expect(await providersOf(email)).toEqual(['credential']);
     });
@@ -438,8 +450,9 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
       expect(await providersOf(email)).toEqual(['credential']);
     });
 
-    // Every request here comes from the same client IP: outside production Better Auth falls
-    // back to 127.0.0.1 when no forwarded IP is sent, so each path is a single bucket.
+    // Every request here comes from the same client IP: with no forwarded IP, Better Auth falls
+    // back to 127.0.0.1 when its own process.env.NODE_ENV (vitest sets "test") is development or
+    // test, so each path is a single bucket.
     describe('per-endpoint rate limits (429)', () => {
       async function expectLimit(max: number, send: (attempt: number) => Promise<Response>) {
         for (let attempt = 0; attempt < max; attempt += 1) {

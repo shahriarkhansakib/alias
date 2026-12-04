@@ -79,6 +79,7 @@ const EnvSchema = z
           return undefined;
         }
         const origins: string[] = [];
+        let invalid = false;
         const entries = value
           .split(',')
           .map((entry) => entry.trim())
@@ -90,6 +91,7 @@ const EnvSchema = z
               input: entry,
               message: `Invalid entry "${entry}": wildcards are not supported; list each origin, such as https://pr-12.app.example.com`,
             });
+            invalid = true;
             continue;
           }
           const origin = toHttpOrigin(entry);
@@ -99,13 +101,15 @@ const EnvSchema = z
               input: entry,
               message: `Invalid entry "${entry}": use a comma-separated list of http(s) origins, such as https://app.example.com`,
             });
+            invalid = true;
             continue;
           }
           if (!origins.includes(origin)) {
             origins.push(origin);
           }
         }
-        return origins;
+        // null: already reported, and parsing fails, so requireProductionOrigins adds nothing.
+        return invalid ? null : origins;
       }),
     SMTP_HOST: z.string().min(1).default('127.0.0.1'),
     SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(12025),
@@ -151,7 +155,7 @@ function requireProductionOrigins(
         path: [key],
         message: 'Missing: required in production; set it to an https URL',
       });
-    } else if (typeof value === 'string' && !isHttpsUrl(value)) {
+    } else if (typeof value === 'string' && isHttpOnlyUrl(value)) {
       ctx.addIssue({
         code: 'custom',
         path: [key],
@@ -160,6 +164,9 @@ function requireProductionOrigins(
     }
   }
   const trusted = data.TRUSTED_ORIGINS;
+  if (trusted === null) {
+    return; // An invalid entry was already reported.
+  }
   if (trusted === undefined || (Array.isArray(trusted) && trusted.length === 0)) {
     ctx.addIssue({
       code: 'custom',
@@ -168,7 +175,7 @@ function requireProductionOrigins(
     });
   } else if (Array.isArray(trusted)) {
     for (const origin of trusted) {
-      if (typeof origin === 'string' && !isHttpsUrl(origin)) {
+      if (typeof origin === 'string' && isHttpOnlyUrl(origin)) {
         ctx.addIssue({
           code: 'custom',
           path: ['TRUSTED_ORIGINS'],
@@ -179,9 +186,13 @@ function requireProductionOrigins(
   }
 }
 
-function isHttpsUrl(value: string): boolean {
+/**
+ * True for a parseable URL that is not https. An unparseable value is false: Zod has already
+ * reported it as invalid, so it is not reported twice.
+ */
+function isHttpOnlyUrl(value: string): boolean {
   try {
-    return new URL(value).protocol === 'https:';
+    return new URL(value).protocol !== 'https:';
   } catch {
     return false;
   }
