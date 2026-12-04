@@ -193,7 +193,11 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
    * cookies and callback are Better Auth's own. Local requests go to the fetch saved before
    * spying; any other host throws, so no test reaches a real third party.
    */
-  async function completeGoogleSignIn(email: string, sub: string): Promise<Response> {
+  async function completeGoogleSignIn(
+    email: string,
+    sub: string,
+    { emailVerified = true } = {},
+  ): Promise<Response> {
     const { authorizationUrl, cookie } = await startGoogleSignIn();
     const realFetch = globalThis.fetch;
     let tokenRequests = 0;
@@ -214,7 +218,7 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
           aud: GOOGLE_CLIENT_ID,
           sub,
           email,
-          email_verified: true,
+          email_verified: emailVerified,
           name: 'Google User',
           iat: now,
           exp: now + 3600,
@@ -422,6 +426,19 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
         redirectTo: UNTRUSTED_URL,
       });
       expect(reset.status).toBe(403);
+    });
+
+    it('does not link a Google account whose email Google has not verified', async () => {
+      const email = 'link-google-unverified@example.com';
+      await signUpVerified(email);
+
+      const callback = await completeGoogleSignIn(email, 'google-sub-not-verified', {
+        emailVerified: false,
+      });
+      expect(callback.status).toBe(302);
+      expect(callback.headers.get('location')).toContain('error=account_not_linked');
+      expect(callback.headers.getSetCookie().join(';')).not.toContain('session_token=');
+      expect(await providersOf(email)).toEqual(['credential']);
     });
 
     it('does not link Google to an unverified local account with the same email', async () => {

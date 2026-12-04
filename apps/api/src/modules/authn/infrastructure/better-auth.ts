@@ -97,7 +97,9 @@ export function createBetterAuth(config: BetterAuthConfig) {
       encryptOAuthTokens: true,
       accountLinking: {
         enabled: true,
-        trustedProviders: ['google'],
+        // No trustedProviders, deliberately: a trusted provider skips its own email_verified
+        // check, so a Google account with an unverified copy of a victim's address would link
+        // to the victim's account. Google sends email_verified, so trusting it adds nothing.
         allowDifferentEmails: false,
         // Deprecated in 1.7.26: the next minor removes the option and makes the gate permanent.
         requireLocalEmailVerified: true,

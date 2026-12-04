@@ -109,10 +109,17 @@ cookies).
 
 **Account linking** (`account` in `better-auth.ts`):
 
-- Google is the only trusted provider. Signing in with Google links to an existing local account
-  only when the emails match (`allowDifferentEmails: false`) and the local email is verified
-  (`requireLocalEmailVerified: true`). Otherwise the callback redirects with `?error=` and nothing
-  is linked, so an attacker who pre-registers a victim's email cannot capture their Google sign-in.
+- Signing in with Google links to an existing local account only when the emails match
+  (`allowDifferentEmails: false`) **and** Google reports the email verified (`email_verified`)
+  **and** the local email is verified (`requireLocalEmailVerified: true`). Otherwise the callback
+  redirects with `?error=account_not_linked` and nothing is linked. So neither an unverified
+  local account (an attacker who pre-registers a victim's email) nor an unverified Google account
+  (an attacker who registers Google with a victim's address) can take over the other side.
+- **`google` is deliberately not in `trustedProviders`.** In Better Auth 1.7.26
+  (`oauth2/link-account.mjs`, implicit linking), a trusted provider skips the provider's own
+  `email_verified` check. Google always sends that flag, so trusting it adds nothing for real
+  users and only lets the unverified-Google takeover through. `trustedProviders` is for providers
+  that never send a verified flag. Decided on #10.
   `requireLocalEmailVerified` is deprecated in 1.7.26: the next minor removes the option and makes
   the check permanent.
 - The last sign-in method cannot be unlinked (`allowUnlinkingAll: false`): `/unlink-account`
