@@ -93,10 +93,75 @@ shows "Check your email" and offers "Send again" (30 s cooldown) through Better 
 In development Nodemailer uses short timeouts (`DEVELOPMENT_SMTP_TIMEOUTS`: 5 s connect, 5 s
 greeting, 10 s socket).
 
-**Configuration** (from `shared/env.ts`): email verification is required to sign in; Google sign-in is on only when both Google client
-variables are set; rate limiting (100 requests per 60 s, stored in `rate_limit`) is on when
-`AUTH_RATE_LIMIT_ENABLED` is true; cookies are `httpOnly`, `sameSite=lax`, and `secure` in
-production.
+**Configuration** (from `shared/env.ts`): email verification is required to sign in; Google
+sign-in is on only when both Google client variables are set; cookies are `httpOnly`,
+`sameSite=lax`, and `secure` in production. `advanced.disableOriginCheck` and
+`advanced.disableCSRFCheck` are set to `false` explicitly (Better Auth's defaults), so a change of
+default cannot turn them off. Options are checked against the installed `better-auth` 1.7.26.
+
+In production, `WEB_ORIGIN`, `BETTER_AUTH_URL` and `TRUSTED_ORIGINS` must be set and https, or
+`loadEnv` stops startup and names each variable; development and test default them to
+`http://localhost:3000`. `WEB_ORIGIN` is always added to `trustedOrigins`.
+
+**Account linking** (`account` in `better-auth.ts`):
+
+- Google is the only trusted provider. Signing in with Google links to an existing local account
+  only when the emails match (`allowDifferentEmails: false`) and the local email is verified
+  (`requireLocalEmailVerified: true`). Otherwise the callback redirects with `?error=` and nothing
+  is linked, so an attacker who pre-registers a victim's email cannot capture their Google sign-in.
+  `requireLocalEmailVerified` is deprecated in 1.7.26: the next minor removes the option and makes
+  the check permanent.
+- The last sign-in method cannot be unlinked (`allowUnlinkingAll: false`): `/unlink-account`
+  answers 400 `FAILED_TO_UNLINK_LAST_ACCOUNT`.
+- OAuth access, refresh and ID tokens are encrypted in `account` (`encryptOAuthTokens`, key
+  derived from `BETTER_AUTH_SECRET`). Rotating the secret makes stored tokens unreadable.
+
+**Rate limits.** On when `AUTH_RATE_LIMIT_ENABLED` is true (default: on in production only; tests
+use the container's `rateLimitEnabled` override). Stored in the `rate_limit` table, one bucket
+per client IP and path. Rules live in `AUTH_RATE_LIMIT_RULES` (`better-auth.ts`); keep this table
+in step:
+
+| Path (under `/api/auth`) | Window | Max |
+| --- | --- | --- |
+| `/sign-in/*` | 60 s | 10 |
+| `/sign-up/*` | 60 s | 5 |
+| `/request-password-reset` | 60 s | 3 |
+| `/reset-password` | 60 s | 5 |
+| `/send-verification-email` | 60 s | 3 |
+| `/two-factor/*` | 60 s | 10 |
+| anything else | 60 s | 100 |
+
+Each rule replaces Better Auth's built-in rule for that path. Over the limit → 429.
+
+**How the client IP is resolved** (Better Auth 1.7.26: `getIP` and `getIPFromHeader` in
+`@better-auth/core/dist/utils/ip.mjs`, `resolveRateLimitConfig` in
+`better-auth/dist/api/rate-limiter/index.mjs`). "Per IP" does not hold by itself in production:
+
+- We set no `advanced.ipAddress` options, so only `x-forwarded-for` is read, and it is trusted only
+  when it holds **exactly one IP**. A chain (`client, proxy`) resolves to no IP, because its
+  leftmost entry can be spoofed. With `trustedProxies` set, the chain is walked from the right,
+  skipping trusted hops.
+- When no IP resolves, development and test use `127.0.0.1`; **production puts every caller in
+  one shared bucket per path** (key `no-trusted-ip`) and logs a warning once. At 10 sign-ins per
+  minute, one script could then block sign-in for everyone.
+- If the API is reachable directly and trusts a client-sent single IP, a client can rotate the
+  header to get a fresh bucket each time.
+
+What reaches the API through Vercel → the web proxy → Railway must be checked on a real deploy
+before `trustedProxies` is set; that is a blocker for the first production deploy. Do not guess
+proxy ranges here.
+
+**Two-factor lockout.** `twoFactor({ accountLockout })`: 10 failed verifications in a row, across
+challenges and factors, lock the account's 2FA for 15 minutes (`two_factor.failed_verification_count`
+and `locked_until`). While locked, even a correct code answers 429 `ACCOUNT_TEMPORARILY_LOCKED`.
+A success resets the count. Separately, each sign-in challenge allows 5 TOTP codes before it must
+be restarted (Better Auth's own rule).
+
+**Not covered yet:**
+
+- Password sign-in has no per-account lockout, only the per-IP limits above, so guessing spread
+  over many IPs never hits a limit. Planned together with the auth audit events (#12).
+- Auth events (sign-in, reset, link, lockout) write no `audit_logs` rows yet (#12).
 
 **Permissions.** None. Every signed-in user passes `requireAuth`.
 
