@@ -59,14 +59,16 @@ export function createAuthAuditRecorder(deps: {
           ...(event.metadata ? { metadata: event.metadata } : {}),
         });
       } catch (error) {
+        // Only the error's name and code: a database error's message can carry the query and
+        // its parameters.
         const code =
           typeof error === 'object' && error !== null && 'code' in error
             ? String(error.code)
             : null;
-        const reason = error instanceof Error && error.message ? error.message : String(error);
+        const errorName = error instanceof Error ? error.name : typeof error;
         deps.logger.error(
-          { action, code, requestId: currentAuthRequestState()?.requestId ?? null },
-          `Failed to write auth audit row: ${reason}`,
+          { action, code, errorName, requestId: currentAuthRequestState()?.requestId ?? null },
+          'Failed to record auth audit event',
         );
       }
     },

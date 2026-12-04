@@ -70,17 +70,12 @@ const TWO_FACTOR_ENABLE_PATHS: ReadonlySet<string> = new Set([
 
 const NON_LINK_PROVIDER = 'credential';
 
-/**
- * A provider id taken from the request (the callback path) is stored only
- * when it looks like one, so a client cannot put arbitrary text (an email, say) in metadata.
- */
-function providerIdFrom(value: unknown): string {
-  return typeof value === 'string' && /^[a-z0-9_-]{1,32}$/.test(value) ? value : 'unknown';
-}
-
 export function createBetterAuth(config: BetterAuthConfig) {
   const isProduction = config.nodeEnv === 'production';
   const audit = createAuthAuditRecorder({ auditLog: config.auditLog, logger: config.logger });
+  const googleEnabled = Boolean(config.googleClientId && config.googleClientSecret);
+  /** The social providers that are configured: the only ones a callback can really refuse. */
+  const socialProviderIds: ReadonlySet<string> = new Set(googleEnabled ? ['google'] : []);
 
   /** Whether the user's 2FA is locked right now (`two_factor.locked_until` in the future). */
   async function isTwoFactorLocked(userId: string): Promise<boolean> {
@@ -207,7 +202,7 @@ export function createBetterAuth(config: BetterAuthConfig) {
       },
     },
     socialProviders:
-      config.googleClientId && config.googleClientSecret
+      googleEnabled && config.googleClientId && config.googleClientSecret
         ? {
             google: {
               clientId: config.googleClientId,
@@ -231,35 +226,51 @@ export function createBetterAuth(config: BetterAuthConfig) {
       user: {
         create: {
           async after(user) {
-            // A user's first account in the same request is a sign-up, not a link.
-            currentAuthRequestState()?.createdUserIds.add(user.id);
+            // A user's first account in the same request is a sign-up, not a link. Not an audit
+            // row, but it runs in `record` too, so nothing here can throw into Better Auth.
+            await audit.record(AUTHN_AUDIT_ACTIONS.oauthLinked, () => {
+              if (user?.id) currentAuthRequestState()?.createdUserIds.add(user.id);
+              return null;
+            });
           },
         },
         update: {
+          // Also called by `updateManyWithHooks` with a count or `null` instead of a user row,
+          // so every check runs inside `record` and starts by checking the shape.
           async after(user, context) {
             const path = context?.path;
-            if (path && TWO_FACTOR_ENABLE_PATHS.has(path) && user.twoFactorEnabled === true) {
-              await audit.record(AUTHN_AUDIT_ACTIONS.twoFactorEnabled, () => ({
-                action: AUTHN_AUDIT_ACTIONS.twoFactorEnabled,
-                actorType: 'user',
-                actorUserId: user.id,
-                targetId: user.id,
-                outcome: 'success',
-              }));
-            } else if (path === '/two-factor/disable' && user.twoFactorEnabled === false) {
-              await audit.record(AUTHN_AUDIT_ACTIONS.twoFactorDisabled, () => {
-                // The session user was read from the database before the update (no cookie
-                // cache), so it holds the previous value.
-                const wasEnabled = context?.context.session?.user.twoFactorEnabled;
+            const isEnable = path !== undefined && TWO_FACTOR_ENABLE_PATHS.has(path);
+            const isDisable = path === '/two-factor/disable';
+            if (!isEnable && !isDisable) return;
+            const action = isEnable
+              ? AUTHN_AUDIT_ACTIONS.twoFactorEnabled
+              : AUTHN_AUDIT_ACTIONS.twoFactorDisabled;
+            await audit.record(action, () => {
+              if (typeof user !== 'object' || user === null || typeof user.id !== 'string') {
+                return null;
+              }
+              if (isEnable) {
+                if (user.twoFactorEnabled !== true) return null;
                 return {
-                  action: AUTHN_AUDIT_ACTIONS.twoFactorDisabled,
+                  action,
                   actorType: 'user',
                   actorUserId: user.id,
                   targetId: user.id,
-                  outcome: wasEnabled === false ? 'noop' : 'success',
+                  outcome: 'success',
                 };
-              });
-            }
+              }
+              if (user.twoFactorEnabled !== false) return null;
+              // The session user was read from the database before the update (no cookie
+              // cache), so it holds the previous value.
+              const wasEnabled = context?.context.session?.user.twoFactorEnabled;
+              return {
+                action,
+                actorType: 'user',
+                actorUserId: user.id,
+                targetId: user.id,
+                outcome: wasEnabled === false ? 'noop' : 'success',
+              };
+            });
           },
         },
       },
@@ -358,6 +369,14 @@ export function createBetterAuth(config: BetterAuthConfig) {
           });
         } else if (ctx.path === '/callback/:id') {
           await audit.record(AUTHN_AUDIT_ACTIONS.oauthLinked, () => {
+            // Only a refusal Better Auth made itself. A POST callback is redirected back with
+            // every parameter as is, and a GET echoes the IdP's `error`, so a client could plant
+            // `error=account_not_linked` without signing in and fill the table.
+            if (ctx.method !== 'GET') return null;
+            const query = ctx.query as Record<string, unknown> | undefined;
+            if (query?.error !== undefined && query?.error !== null) return null;
+            const provider = ctx.params?.id;
+            if (typeof provider !== 'string' || !socialProviderIds.has(provider)) return null;
             const location = ctx.context.responseHeaders?.get('location');
             if (!location) return null;
             const error = new URL(location, config.baseUrl).searchParams.get('error');
@@ -369,7 +388,7 @@ export function createBetterAuth(config: BetterAuthConfig) {
               actorUserId: null,
               targetId: null,
               outcome: 'rejected',
-              metadata: { provider: providerIdFrom(ctx.params?.id), reason: error },
+              metadata: { provider, reason: error },
             };
           });
         } else if (ctx.path === '/unlink-account') {

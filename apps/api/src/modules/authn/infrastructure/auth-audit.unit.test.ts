@@ -108,7 +108,7 @@ describe('createAuthAuditRecorder', () => {
   });
 
   describe('error cases', () => {
-    it('logs one line with the action and error code, and resolves, when the write fails', async () => {
+    it('logs one line with the action, error name and code (not the message), and resolves, when the write fails', async () => {
       const auditLog: AuditLogPort = {
         async append() {
           throw Object.assign(new Error('connection refused'), { code: 'ECONNREFUSED' });
@@ -125,8 +125,13 @@ describe('createAuthAuditRecorder', () => {
 
       expect(error).toHaveBeenCalledTimes(1);
       expect(error).toHaveBeenCalledWith(
-        { action: 'authn.email.verified', code: 'ECONNREFUSED', requestId: 'req-12345678' },
-        'Failed to write auth audit row: connection refused',
+        {
+          action: 'authn.email.verified',
+          code: 'ECONNREFUSED',
+          errorName: 'Error',
+          requestId: 'req-12345678',
+        },
+        'Failed to record auth audit event',
       );
     });
 
@@ -147,8 +152,10 @@ describe('createAuthAuditRecorder', () => {
       expect(error.mock.calls[0]?.[0]).toEqual({
         action: 'authn.email.verified',
         code: null,
+        errorName: 'TypeError',
         requestId: null,
       });
+      expect(JSON.stringify(error.mock.calls)).not.toContain('two_factor lookup failed');
     });
   });
 });

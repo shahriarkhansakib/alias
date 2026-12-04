@@ -539,6 +539,22 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
       expect(await auditRows(AUTHN_AUDIT_ACTIONS.oauthLinked, await userId(email))).toHaveLength(0);
     });
 
+    it('writes no enabled row when a 2FA user signs in with a correct code', async () => {
+      const email = 'audit-2fa-signin@example.com';
+      await signUpVerified(email);
+      const secret = await enableTwoFactor(email);
+      const id = await userId(email);
+
+      const cookie = await twoFactorChallenge(email);
+      const res = await post(
+        '/api/auth/two-factor/verify-totp',
+        { code: generateTotpCode(secret) },
+        { cookie },
+      );
+      expect(res.status).toBe(200);
+      expect(await auditRows(AUTHN_AUDIT_ACTIONS.twoFactorEnabled, id)).toHaveLength(1);
+    });
+
     it('audits disabling 2FA that is already off as a noop', async () => {
       const email = 'audit-2fa-noop@example.com';
       await signUpVerified(email);
@@ -897,13 +913,55 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
       }
     });
 
+    it('writes no rejected-link row for an error a client puts in the callback itself', async () => {
+      const before = (await auditRows(AUTHN_AUDIT_ACTIONS.oauthLinked, null)).length;
+
+      // POST: Better Auth redirects back to the GET callback with every parameter as is.
+      const posted = await app.request('/api/auth/callback/google', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: 'error=account_not_linked&state=forged',
+      });
+      expect(posted.status).toBe(302);
+      expect(posted.headers.get('location')).toContain('error=account_not_linked');
+
+      // GET with a real state from the client's own sign-in start: Better Auth echoes `error`.
+      const { authorizationUrl, cookie } = await startGoogleSignIn();
+      const state = authorizationUrl.searchParams.get('state') ?? '';
+      const echoed = await app.request(
+        `/api/auth/callback/google?error=account_not_linked&state=${state}`,
+        { headers: { cookie } },
+      );
+      expect(echoed.status).toBe(302);
+      expect(echoed.headers.get('location')).toContain('error=account_not_linked');
+
+      // A provider that is not configured.
+      const unknown = await app.request('/api/auth/callback/github?code=x&state=forged');
+      expect(unknown.status).toBe(302);
+
+      expect(await auditRows(AUTHN_AUDIT_ACTIONS.oauthLinked, null)).toHaveLength(before);
+    });
+
     it('never puts an email in the metadata of an authn audit row', async () => {
+      // Its own rows first, so the check does not depend on earlier tests.
+      const email = 'audit-no-email@example.com';
+      await signUpVerified(email);
+      await requestReset(email);
+      await completeGoogleSignIn(email, 'google-sub-audit-no-email');
+      vi.restoreAllMocks();
+      const id = await userId(email);
+      expect(await auditRows(AUTHN_AUDIT_ACTIONS.passwordResetRequested, id)).toHaveLength(1);
+      expect(await auditRows(AUTHN_AUDIT_ACTIONS.oauthLinked, id)).toHaveLength(1);
+
       const rows = await database.db
         .select()
         .from(auditLogs)
         .where(like(auditLogs.action, 'authn.%'));
-      expect(rows.length).toBeGreaterThan(0);
-      for (const row of rows) expect(JSON.stringify(row.metadata ?? {})).not.toContain('@');
+      for (const row of rows) {
+        const serialized = JSON.stringify(row.metadata ?? {});
+        expect(serialized).not.toContain('@');
+        expect(serialized).not.toContain(email);
+      }
     });
   });
 });

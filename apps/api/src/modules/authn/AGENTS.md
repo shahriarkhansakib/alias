@@ -191,14 +191,15 @@ What reaches the API through Vercel → the web proxy → Railway must be checke
 before `trustedProxies` is set; that is a blocker for the first production deploy. Do not guess
 proxy ranges here.
 
-**Two-factor lockout.** `twoFactor({ accountLockout: TWO_FACTOR_LOCKOUT })`: 10 failed
-verifications in a row, across challenges and factors, lock the account's 2FA for 15 minutes
-(`two_factor.failed_verification_count` and `locked_until`). While locked, even a correct code answers 429 `ACCOUNT_TEMPORARILY_LOCKED`.
-A success resets the count. Separately, each sign-in challenge allows 5 TOTP codes before it must
-be restarted (Better Auth's own rule).
+**Two-factor lockout.** `twoFactor({ accountLockout: TWO_FACTOR_LOCKOUT })`: 10 failed verifications
+in a row, across challenges and factors, lock the account's 2FA for 15 minutes
+(`two_factor.failed_verification_count` and `locked_until`). While locked, even a correct code
+answers 429 `ACCOUNT_TEMPORARILY_LOCKED`. A success resets the count. Separately, each sign-in
+challenge allows 5 TOTP codes before it must be restarted (Better Auth's own rule).
 
 **Audit events** (#12). Better Auth's hooks write one `audit_logs` row per security event through
-the shared `AuditLogPort`. Every row has `targetType: 'user'` and the request's `requestId`.
+the shared `AuditLogPort`. Every row has `targetType: 'user'` and the request's `requestId`;
+`targetId` is the user's id, except on the refused link, where it is `null`.
 
 | Action | Actor (`actorType`, `actorUserId`) | Target | Outcome | Metadata | Hook (Better Auth 1.7.26) |
 | --- | --- | --- | --- | --- | --- |
@@ -218,14 +219,29 @@ the shared `AuditLogPort`. Every row has `targetType: 'user'` and the request's 
   transaction is the adapter's, not our `TransactionContext`. The callbacks and `hooks.after`
   also run after the writes. So every row is appended without `tx`.
 - **Auditing never breaks an auth flow.** Each hook body runs in `audit.record(action, build)`
-  (`infrastructure/auth-audit.ts`): one `try/catch` around building the entry (path checks,
-  cookie and `two_factor` reads) and the write. A failure logs one `error` line (action, error
-  code, request id; no personal data) and is swallowed. Without that, a throw from a hook would
+  (`infrastructure/auth-audit.ts`): one `try/catch` around building the entry (shape and path
+  checks, cookie and `two_factor` reads) and the write. Only a cheap path test may run before it.
+  `user.update.after` is also called by `updateManyWithHooks` with a count or `null` instead of a
+  row, so it checks the shape inside `record`. A failure logs one `error` line (action, error
+  code, error name, request id; never the message, which for a database error can carry the
+  query's parameters) and is swallowed. Without that, a throw from a hook would
   turn an already saved change into a 500 (Better Auth runs queued hooks inline when no
   transaction is open, and rethrows them after commit when one is).
-- **Metadata holds no personal data:** only provider ids, fixed reason codes and numbers. A
-  provider id read from the request (the callback path) is kept only if it matches
-  `[a-z0-9_-]{1,32}`, else `unknown`. The reset identifier holds the token and is never copied.
+- **Metadata holds no personal data:** only provider ids, fixed reason codes and numbers. The
+  reset identifier holds the token and is never copied.
+- **Only refusals Better Auth made itself.** A `POST` to `/callback/:id` is redirected to the
+  `GET` callback with every parameter as is, unchecked, and a `GET` echoes the IdP's `error`
+  (`api/routes/callback.mjs`). So a client could put `error=account_not_linked` in the redirect
+  without signing in. The refused-link row is written only for a `GET` that carried no `error`
+  parameter, for a configured provider (`google`). Never record a row from a value the client
+  can echo.
+- **The reset row depends on the identifier being stored in plain text.** The
+  `reset-password:` prefix match works because `verification.storeIdentifier` is unset. If it is
+  ever set to hash identifiers, `authn.password_reset.requested` silently stops being written:
+  move that event to another hook first.
+- **`requestId` is not proof.** `src/app.ts` accepts a client's own `x-request-id` (8–64
+  `[A-Za-z0-9_-]`), and it lands in `audit_logs.request_id`. Use it to correlate log lines, not
+  as evidence.
 - **Lockout detection.** The lockout counter is written with `adapter.incrementOne`, which fires
   no hooks. `hooks.before` reads the challenge's user from the signed `two_factor` cookie with
   Better Auth's own helpers (`createAuthCookie`, `getSignedCookie`, `findVerificationValue`) and
