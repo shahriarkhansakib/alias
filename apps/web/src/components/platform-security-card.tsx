@@ -8,6 +8,7 @@ import type {
 import { useRouter } from 'next/navigation';
 import { type FormEvent, useEffect, useState } from 'react';
 import { authClient } from '@/lib/auth-client';
+import { formatAuthError } from '@/lib/auth-errors';
 import { PasswordInput } from './password-input';
 
 interface EnrollmentSecrets {
@@ -107,7 +108,7 @@ export function PlatformSecurityCard(props: {
       });
 
       if (result.error || !result.data) {
-        setPersonalError(result.error?.message ?? 'Unable to start personal 2FA setup.');
+        setPersonalError(formatAuthError(result.error, 'Unable to start personal 2FA setup.'));
         return;
       }
 
@@ -142,7 +143,7 @@ export function PlatformSecurityCard(props: {
       });
 
       if (result.error) {
-        setPersonalError(result.error.message ?? 'Invalid 6-digit TOTP code.');
+        setPersonalError(formatAuthError(result.error, 'Invalid 6-digit TOTP code.'));
         return;
       }
 
@@ -170,7 +171,7 @@ export function PlatformSecurityCard(props: {
       });
 
       if (result.error) {
-        setPersonalError(result.error.message ?? 'Unable to disable personal 2FA.');
+        setPersonalError(formatAuthError(result.error, 'Unable to disable personal 2FA.'));
         return;
       }
 

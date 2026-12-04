@@ -5,16 +5,29 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { type FormEvent, useState } from 'react';
 import { authClient } from '@/lib/auth-client';
+import { formatAuthError, formatOAuthError, isEmailNotVerified } from '@/lib/auth-errors';
 import { PasswordInput } from './password-input';
+import { ResendVerificationButton } from './resend-verification-button';
 
-export function LoginForm() {
+export interface LoginFormProps {
+  /** `?error=` from a failed Google sign-in (Better Auth's `errorCallbackURL`). */
+  oauthError?: string | null;
+  /** True after `/reset-password` set a new password (`?reset=success`). */
+  passwordWasReset?: boolean;
+}
+
+export function LoginForm({ oauthError = null, passwordWasReset = false }: LoginFormProps) {
   const router = useRouter();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [requiresTwoFactor, setRequiresTwoFactor] = useState(false);
   const [useBackupCode, setUseBackupCode] = useState(false);
   const [twoFactorCode, setTwoFactorCode] = useState('');
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(() =>
+    formatOAuthError(oauthError),
+  );
+  const [unverifiedEmail, setUnverifiedEmail] = useState<string | null>(null);
+  const [showResetNotice, setShowResetNotice] = useState(passwordWasReset);
   const [isPending, setIsPending] = useState(false);
 
   async function navigateByAccessContext() {
@@ -39,16 +52,23 @@ export function LoginForm() {
   async function handleCredentialSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setErrorMessage(null);
+    setUnverifiedEmail(null);
+    setShowResetNotice(false);
     setIsPending(true);
 
     try {
+      const normalizedEmail = email.trim().toLowerCase();
       const result = await authClient.signIn.email({
-        email: email.trim().toLowerCase(),
+        email: normalizedEmail,
         password,
       });
 
       if (result.error) {
-        setErrorMessage(result.error.message ?? 'Invalid email or password.');
+        if (isEmailNotVerified(result.error)) {
+          setUnverifiedEmail(normalizedEmail);
+          return;
+        }
+        setErrorMessage(formatAuthError(result.error, 'Unable to sign in right now.'));
         return;
       }
 
@@ -79,7 +99,7 @@ export function LoginForm() {
         : await authClient.twoFactor.verifyTotp({ code: trimmedCode });
 
       if (result.error) {
-        setErrorMessage(result.error.message ?? 'Invalid verification code.');
+        setErrorMessage(formatAuthError(result.error, 'Unable to verify two-factor code.'));
         return;
       }
 
@@ -98,9 +118,13 @@ export function LoginForm() {
       const result = await authClient.signIn.social({
         provider: 'google',
         callbackURL: '/dashboard',
+        // Failures come back to the login page as `?error=<code>` (see `formatOAuthError`).
+        errorCallbackURL: '/login',
       });
       if (result.error) {
-        setErrorMessage(result.error.message ?? 'Google sign-in is not configured.');
+        setErrorMessage(
+          formatAuthError(result.error, 'Google sign-in is not available right now.'),
+        );
       }
     } catch {
       setErrorMessage('Unable to initiate Google sign-in.');
@@ -179,9 +203,29 @@ export function LoginForm() {
           </div>
 
           <form className="stack-md" onSubmit={handleCredentialSubmit}>
+            {showResetNotice ? (
+              <div className="banner banner-success" role="status">
+                Password updated. Sign in with your new password.
+              </div>
+            ) : null}
+
             {errorMessage ? (
               <div className="banner banner-error" role="alert">
                 {errorMessage}
+              </div>
+            ) : null}
+
+            {unverifiedEmail ? (
+              <div className="banner banner-warning stack-sm">
+                <span role="alert">
+                  Your email address is not verified yet. Open the link we emailed to{' '}
+                  <span className="mono">{unverifiedEmail}</span>, or send a new one.
+                </span>
+                <ResendVerificationButton
+                  email={unverifiedEmail}
+                  startInCooldown={false}
+                  label="Send verification email again"
+                />
               </div>
             ) : null}
 
@@ -213,6 +257,14 @@ export function LoginForm() {
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
               />
+              {/* After the input, so Tab goes from email straight to password. */}
+              <Link
+                href="/forgot-password"
+                className="small"
+                style={{ textDecoration: 'underline' }}
+              >
+                Forgot password?
+              </Link>
             </div>
 
             <button type="submit" className="btn btn-primary" disabled={isPending}>

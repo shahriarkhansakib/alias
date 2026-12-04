@@ -428,6 +428,26 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
       expect(reset.status).toBe(403);
     });
 
+    it('sends a Google callback without state to the web login page', async () => {
+      const res = await app.request('/api/auth/callback/google?code=some-code');
+
+      expect(res.status).toBe(302);
+      expect(res.headers.get('location')).toBe(`${WEB_ORIGIN}/login?error=state_not_found`);
+    });
+
+    it("redirects Better Auth's error page to the web login page instead of rendering it", async () => {
+      const injected = 'Your account is suspended, call +1 555 0100';
+      const res = await app.request(
+        `/api/auth/error?error=whatever&error_description=${encodeURIComponent(injected)}`,
+      );
+
+      expect(res.status).toBe(302);
+      const location = new URL(res.headers.get('location') ?? '');
+      expect(location.origin + location.pathname).toBe(`${WEB_ORIGIN}/login`);
+      expect(location.searchParams.get('error')).toBe('whatever');
+      expect(await res.text()).toBe('');
+    });
+
     it('does not link a Google account whose email Google has not verified', async () => {
       const email = 'link-google-unverified@example.com';
       await signUpVerified(email);

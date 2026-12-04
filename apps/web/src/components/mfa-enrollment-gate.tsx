@@ -4,6 +4,7 @@ import type { PlatformRoleKey } from '@alias/contracts';
 import { useRouter } from 'next/navigation';
 import { type FormEvent, useState } from 'react';
 import { authClient } from '@/lib/auth-client';
+import { formatAuthError } from '@/lib/auth-errors';
 import { PasswordInput } from './password-input';
 import { SignOutButton } from './sign-out-button';
 
@@ -41,7 +42,7 @@ export function MfaEnrollmentGate(props: { email: string; roleKey: PlatformRoleK
       });
 
       if (result.error || !result.data) {
-        setErrorMessage(result.error?.message ?? 'Unable to start MFA enrollment.');
+        setErrorMessage(formatAuthError(result.error, 'Unable to start MFA enrollment.'));
         return;
       }
 
@@ -74,7 +75,7 @@ export function MfaEnrollmentGate(props: { email: string; roleKey: PlatformRoleK
       });
 
       if (result.error) {
-        setErrorMessage(result.error.message ?? 'Invalid 6-digit TOTP code.');
+        setErrorMessage(formatAuthError(result.error, 'Invalid 6-digit TOTP code.'));
         return;
       }
 

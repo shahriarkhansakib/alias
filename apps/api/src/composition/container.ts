@@ -80,6 +80,7 @@ export function createContainer(
     db: database.db,
     secret: env.betterAuthSecret,
     baseUrl: env.betterAuthUrl,
+    webOrigin: env.webOrigin,
     trustedOrigins: env.trustedOrigins,
     nodeEnv: env.nodeEnv,
     mailer,

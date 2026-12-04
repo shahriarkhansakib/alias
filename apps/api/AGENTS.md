@@ -75,7 +75,8 @@ src/
     audit.ts             AuditLogEntry, AuditLogPort, AuditRejectedError, runWithRejectionAudit
                          (shared kernel; see "Transactions and audit")
     email/               nodemailer MailerPort adapter
-    http/                createOpenAPIApp() and the Hono AppEnv type
+    http/                createOpenAPIApp(), the Hono AppEnv type, and request-log.ts
+                         (requestLogFields / redactSensitivePath for the request log line)
   test/                  integration tests (*.integration.test.ts) and their helpers;
                          database.ts: openTestDatabase(env), a raw Drizzle handle for tests
 ```
@@ -189,6 +190,10 @@ app and Drizzle Studio (`pnpm db:studio`, which reads `drizzle.config.ts`). See 
   `LOG_LEVEL` sets the level. `app.ts` logs every request once on completion with its
   `requestId`, method, path, status and duration. Pass personal data only in fields covered by
   `REDACT_PATHS`, and never log it at `info` or above.
+- **Never log a path or query that carries a credential.** The request line goes through
+  `requestLogFields` (`shared/http/request-log.ts`), whose `redactSensitivePath` replaces the
+  token in Better Auth's reset link (`/api/auth/reset-password/<token>`) with `[redacted]`. When a
+  new route carries a token in its path, add it to `SENSITIVE_PATH_PATTERNS` there.
 
 ## Tests
 

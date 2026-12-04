@@ -16,6 +16,7 @@ import {
 import { createPlatformAdminRouter } from './modules/platform-admin/index.js';
 import { AppError } from './shared/errors.js';
 import { createOpenAPIApp } from './shared/http/openapi.js';
+import { requestLogFields } from './shared/http/request-log.js';
 import { generateId } from './shared/id.js';
 
 const healthRoute = createRoute({
@@ -66,13 +67,13 @@ export function createApiApp(container: AppContainer) {
       await next();
     } finally {
       logger.info(
-        {
+        requestLogFields({
           requestId,
           method: c.req.method,
           path: c.req.path,
           status: c.res.status,
           durationMs: Date.now() - startedAt,
-        },
+        }),
         'HTTP request completed',
       );
     }

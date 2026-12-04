@@ -90,7 +90,13 @@ non-browser client that sets them carries no victim's cookies.
 sign-up returns without waiting for SMTP. On failure `deliver()` logs one line (user id, error
 code, message; no stack, no address) and does not rethrow. The register page therefore always
 shows "Check your email" and offers "Send again" (30 s cooldown) through Better Auth's existing
-`/api/auth/send-verification-email` endpoint; it never reveals whether delivery worked.
+`/api/auth/send-verification-email` endpoint; it never reveals whether delivery worked. The web
+app sets the verification `callbackURL` to `/verify-email` (which shows a failed link's
+`?error=` and offers a resend) and the reset `redirectTo` to `/reset-password`. Login offers a
+resend on `EMAIL_NOT_VERIFIED`; `emailVerification.sendOnSignIn` stays off on purpose, so a
+sign-in attempt never sends mail by itself. The reset link carries its token in the path
+(`/api/auth/reset-password/<token>`), so the request log redacts it (see `apps/api/AGENTS.md`,
+logging).
 In development Nodemailer uses short timeouts (`DEVELOPMENT_SMTP_TIMEOUTS`: 5 s connect, 5 s
 greeting, 10 s socket).
 
@@ -122,6 +128,14 @@ cookies).
   that never send a verified flag. Decided on #10.
   `requireLocalEmailVerified` is deprecated in 1.7.26: the next minor removes the option and makes
   the check permanent.
+- **Where OAuth errors go.** The web app's Google sign-in sets `errorCallbackURL: '/login'`.
+  Failures Better Auth cannot route to it (a callback with no or a bad `state`:
+  `state_not_found`, `state_mismatch`, `invalid_callback_request`; linking failures) use
+  `onAPIError.errorURL`, set to `<WEB_ORIGIN>/login` (the `webOrigin` config field). Better
+  Auth's own `/api/auth/error` page also redirects there instead of rendering. Without it,
+  development rendered that page with `error_description` taken from the URL, and production
+  redirected to `/?error=…`, which nothing reads. `/login` maps `?error=` to fixed text
+  (`apps/web/src/lib/auth-errors.ts`) and ignores `error_description`.
 - The last sign-in method cannot be unlinked (`allowUnlinkingAll: false`): `/unlink-account`
   answers 400 `FAILED_TO_UNLINK_LAST_ACCOUNT`.
 - OAuth access and refresh tokens are encrypted in `account` (`encryptOAuthTokens`, key derived
@@ -184,6 +198,10 @@ be restarted (Better Auth's own rule).
 - The Google ID token (email, name, picture, `sub`) is stored in plain text in
   `account.id_token`. A `databaseHooks.account` hook could drop it before it is written; not done
   here.
+- Reset tokens still appear in the web host's request logs (Vercel), which we do not control: the
+  link hits `/api/auth/reset-password/<token>` on the web origin (our proxy), then the browser
+  lands on `/reset-password?token=…`. Accepted risk: a reset token is single-use (consumed on
+  reset) and expires after one hour (Better Auth's default `resetPasswordTokenExpiresIn`).
 
 **Permissions.** None. Every signed-in user passes `requireAuth`.
 
