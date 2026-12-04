@@ -8,6 +8,14 @@ const VALID = {
   BETTER_AUTH_SECRET: 'a-test-secret-that-is-at-least-32-characters-long',
 };
 
+/** The three origin variables production requires, all https. */
+const PRODUCTION_ORIGINS = {
+  NODE_ENV: 'production',
+  WEB_ORIGIN: 'https://app.example',
+  BETTER_AUTH_URL: 'https://app.example',
+  TRUSTED_ORIGINS: 'https://app.example',
+};
+
 function errorMessage(source: Record<string, string | undefined>): string {
   const result = parseEnv(source);
   if (result.ok) throw new Error('expected the environment to be invalid');
@@ -34,18 +42,44 @@ describe('env validation', () => {
     it('reads every variable from the source', () => {
       const result = parseEnv({
         ...VALID,
-        NODE_ENV: 'production',
+        ...PRODUCTION_ORIGINS,
         API_PORT: '4100',
-        TRUSTED_ORIGINS: 'https://a.example, https://b.example',
+        TRUSTED_ORIGINS: 'https://app.example, https://b.example',
         LOG_LEVEL: 'warn',
       });
       expect(result.ok && result.config).toMatchObject({
         nodeEnv: 'production',
         apiPort: 4100,
-        trustedOrigins: ['https://a.example', 'https://b.example'],
+        trustedOrigins: ['https://app.example', 'https://b.example'],
         logLevel: 'warn',
         authRateLimitEnabled: true,
       });
+    });
+
+    it('loads production when WEB_ORIGIN, BETTER_AUTH_URL and TRUSTED_ORIGINS are https', () => {
+      const result = parseEnv({
+        ...VALID,
+        ...PRODUCTION_ORIGINS,
+        BETTER_AUTH_URL: 'https://app.example/api/auth',
+      });
+      expect(result.ok && result.config).toMatchObject({
+        nodeEnv: 'production',
+        webOrigin: 'https://app.example',
+        betterAuthUrl: 'https://app.example/api/auth',
+        trustedOrigins: ['https://app.example'],
+      });
+    });
+
+    it('adds WEB_ORIGIN to trustedOrigins when TRUSTED_ORIGINS does not list it', () => {
+      const result = parseEnv({
+        ...VALID,
+        ...PRODUCTION_ORIGINS,
+        TRUSTED_ORIGINS: 'https://preview.example',
+      });
+      expect(result.ok && result.config.trustedOrigins).toEqual([
+        'https://preview.example',
+        'https://app.example',
+      ]);
     });
   });
 
@@ -64,6 +98,30 @@ describe('env validation', () => {
       });
       expect(result.ok && result.config.trustedOrigins).toEqual(['https://app.example']);
     });
+
+    it('does not duplicate WEB_ORIGIN when TRUSTED_ORIGINS already lists it', () => {
+      const result = parseEnv({
+        ...VALID,
+        ...PRODUCTION_ORIGINS,
+        TRUSTED_ORIGINS: 'https://preview.example, https://app.example/',
+      });
+      expect(result.ok && result.config.trustedOrigins).toEqual([
+        'https://preview.example',
+        'https://app.example',
+      ]);
+    });
+
+    it.each(['development', 'test'])(
+      'uses the localhost defaults in %s when the three origin variables are unset',
+      (nodeEnv) => {
+        const result = parseEnv({ ...VALID, NODE_ENV: nodeEnv });
+        expect(result.ok && result.config).toMatchObject({
+          webOrigin: 'http://localhost:3000',
+          betterAuthUrl: 'http://localhost:3000',
+          trustedOrigins: ['http://localhost:3000'],
+        });
+      },
+    );
 
     it('normalises TRUSTED_ORIGINS entries to origins and drops duplicates', () => {
       const result = parseEnv({
@@ -140,6 +198,61 @@ describe('env validation', () => {
         expect(message).toContain('→ at TRUSTED_ORIGINS');
       },
     );
+
+    it.each(['WEB_ORIGIN', 'BETTER_AUTH_URL', 'TRUSTED_ORIGINS'])(
+      'fails in production when %s is missing, and names it',
+      (name) => {
+        const message = errorMessage({ ...VALID, ...PRODUCTION_ORIGINS, [name]: undefined });
+        expect(message).toContain('(1 problem)');
+        expect(message).toContain('Missing: required in production');
+        expect(message).toContain(`→ at ${name}`);
+      },
+    );
+
+    it.each(['WEB_ORIGIN', 'BETTER_AUTH_URL', 'TRUSTED_ORIGINS'])(
+      'fails in production when %s is http://, and names it',
+      (name) => {
+        const message = errorMessage({
+          ...VALID,
+          ...PRODUCTION_ORIGINS,
+          [name]: 'http://app.example',
+        });
+        expect(message).toContain('(1 problem)');
+        expect(message).toContain('Not https: "http://app.example"');
+        expect(message).toContain(`→ at ${name}`);
+      },
+    );
+
+    it('names every missing origin variable in production alongside other problems', () => {
+      const message = errorMessage({ NODE_ENV: 'production' });
+      expect(message).toContain('(5 problems)');
+      for (const name of [
+        'DATABASE_URL',
+        'BETTER_AUTH_SECRET',
+        'WEB_ORIGIN',
+        'BETTER_AUTH_URL',
+        'TRUSTED_ORIGINS',
+      ]) {
+        expect(message).toContain(`→ at ${name}`);
+      }
+    });
+
+    it('treats an empty TRUSTED_ORIGINS as missing in production', () => {
+      const message = errorMessage({ ...VALID, ...PRODUCTION_ORIGINS, TRUSTED_ORIGINS: ' , ' });
+      expect(message).toContain('Missing: required in production');
+      expect(message).toContain('→ at TRUSTED_ORIGINS');
+    });
+
+    it('names only the http entry of a mixed TRUSTED_ORIGINS in production', () => {
+      const message = errorMessage({
+        ...VALID,
+        ...PRODUCTION_ORIGINS,
+        TRUSTED_ORIGINS: 'https://app.example, http://preview.example',
+      });
+      expect(message).toContain('(1 problem)');
+      expect(message).toContain('Not https: "http://preview.example"');
+      expect(message).not.toContain('"https://app.example"');
+    });
 
     it('makes loadEnv print the report and exit with code 1, without a stack trace', () => {
       const result = spawnSync(
