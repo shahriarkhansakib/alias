@@ -1,7 +1,7 @@
 import { desc, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApiApp } from '../app.js';
-import { createDatabase } from '../db/client.js';
+import { type AppContainer, createContainer } from '../composition/container.js';
 import { resetLocalDatabase } from '../db/reset-schema.js';
 import {
   account,
@@ -14,7 +14,6 @@ import {
 import { loadEnv } from '../shared/env.js';
 import { ConflictError, NotFoundError } from '../shared/errors.js';
 import { isUuidV7 } from '../shared/id.js';
-import { createLogger } from '../shared/logger.js';
 import type { EmailMessage, MailerPort } from '../shared/ports.js';
 import { extractSecretFromTotpUri, generateTotpCode } from './totp.js';
 
@@ -83,8 +82,11 @@ describe('Authn, Authz, Bootstrap & Platform Admin PostgreSQL 18 Integration', (
     },
   };
 
-  let database: ReturnType<typeof createDatabase>;
+  let container: AppContainer;
+  let database: AppContainer['database'];
   let api: ReturnType<typeof createApiApp>;
+  /** Containers built inside a test (other env or overrides); closed in afterAll. */
+  const extraContainers: AppContainer[] = [];
 
   async function registerUser(name: string, email: string, password: string) {
     const countBefore = sentEmails.length;
@@ -129,19 +131,14 @@ describe('Authn, Authz, Bootstrap & Platform Admin PostgreSQL 18 Integration', (
 
   beforeAll(async () => {
     await resetLocalDatabase(env.databaseUrl);
-    database = createDatabase(env.databaseUrl);
-    api = createApiApp({
-      env,
-      db: database.db,
-      unitOfWork: database.unitOfWork,
-      pingDb: database.ping,
-      mailer: captureMailer,
-      logger: createLogger('silent'),
-    });
+    container = createContainer(env, { mailer: captureMailer });
+    database = container.database;
+    api = createApiApp(container);
   });
 
   afterAll(async () => {
-    await database.close();
+    await Promise.all(extraContainers.map((extra) => extra.close()));
+    await container.close();
   });
 
   it('registers with scrypt + UUIDv7, rejects unverified login, verifies with secure cookies, and protects duplicate email sign-up', async () => {
@@ -361,21 +358,23 @@ describe('Authn, Authz, Bootstrap & Platform Admin PostgreSQL 18 Integration', (
     await verifyViaUrl(secondReg.verificationUrl);
 
     // 2. Bootstrap rejects unknown & unverified emails and persists audit_logs outside rolled-back tx
-    await expect(api.bootstrapSuperAdmin('missing@example.com')).rejects.toBeInstanceOf(
-      NotFoundError,
-    );
-    await expect(api.bootstrapSuperAdmin(unverifiedEmail)).rejects.toBeInstanceOf(ConflictError);
+    await expect(
+      container.platformAdmin.bootstrapSuperAdmin('missing@example.com'),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    await expect(
+      container.platformAdmin.bootstrapSuperAdmin(unverifiedEmail),
+    ).rejects.toBeInstanceOf(ConflictError);
 
     // 3. First bootstrap succeeds; repeat for same user is idempotent; second user is rejected (409)
-    const firstBootstrap = await api.bootstrapSuperAdmin(superAdminEmail);
+    const firstBootstrap = await container.platformAdmin.bootstrapSuperAdmin(superAdminEmail);
     expect(firstBootstrap.outcome).toBe('created');
 
-    const repeatBootstrap = await api.bootstrapSuperAdmin(superAdminEmail);
+    const repeatBootstrap = await container.platformAdmin.bootstrapSuperAdmin(superAdminEmail);
     expect(repeatBootstrap.outcome).toBe('already_bootstrapped');
     expect(repeatBootstrap.assignmentId).toBe(firstBootstrap.assignmentId);
 
     try {
-      await api.bootstrapSuperAdmin(secondAdminEmail);
+      await container.platformAdmin.bootstrapSuperAdmin(secondAdminEmail);
       expect.unreachable('Expected hijack bootstrap attempt to fail');
     } catch (error) {
       expect(error).toBeInstanceOf(ConflictError);
@@ -571,23 +570,12 @@ describe('Authn, Authz, Bootstrap & Platform Admin PostgreSQL 18 Integration', (
   });
 
   it('persists database-backed rate limits cleanly with PostgreSQL UUID primary keys', async () => {
-    const rateLimitedEnv = loadEnv({
-      NODE_ENV: 'test',
-      BETTER_AUTH_URL: TRUSTED_ORIGIN,
-      WEB_ORIGIN: TRUSTED_ORIGIN,
-      TRUSTED_ORIGINS: TRUSTED_ORIGIN,
-      AUTH_RATE_LIMIT_ENABLED: 'true',
-      LOG_LEVEL: 'silent',
-    });
-
-    const rateLimitedApi = createApiApp({
-      env: rateLimitedEnv,
-      db: database.db,
-      unitOfWork: database.unitOfWork,
-      pingDb: database.ping,
+    const rateLimitedContainer = createContainer(env, {
       mailer: captureMailer,
-      logger: createLogger('silent'),
+      rateLimitEnabled: true,
     });
+    extraContainers.push(rateLimitedContainer);
+    const rateLimitedApi = createApiApp(rateLimitedContainer);
 
     const res = await rateLimitedApi.app.request('/api/auth/sign-in/email', {
       method: 'POST',
@@ -622,14 +610,9 @@ describe('Authn, Authz, Bootstrap & Platform Admin PostgreSQL 18 Integration', (
       LOG_LEVEL: 'silent',
     });
 
-    const devApi = createApiApp({
-      env: devEnv,
-      db: database.db,
-      unitOfWork: database.unitOfWork,
-      pingDb: database.ping,
-      mailer: captureMailer,
-      logger: createLogger('silent'),
-    });
+    const devContainer = createContainer(devEnv, { mailer: captureMailer });
+    extraContainers.push(devContainer);
+    const devApi = createApiApp(devContainer);
 
     async function devRegisterAndVerify(name: string, email: string, password: string) {
       const countBefore = sentEmails.length;
@@ -673,7 +656,7 @@ describe('Authn, Authz, Bootstrap & Platform Admin PostgreSQL 18 Integration', (
 
     await devRegisterAndVerify('Dev Root', rootEmail, rootPassword);
     await devRegisterAndVerify('Dev Sub', subEmail, subPassword);
-    await devApi.bootstrapSuperAdmin(rootEmail);
+    await devContainer.platformAdmin.bootstrapSuperAdmin(rootEmail);
 
     let rootCookie = await devSignIn(rootEmail, rootPassword);
 

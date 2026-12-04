@@ -12,10 +12,10 @@ security settings and the audit log.
 
 ## How it works
 
-**Wiring.** `index.ts` exports `createAuthzInfrastructure(db, { defaultRequirePlatformMfa })`,
-which returns `authorizationRepository`, `auditLogRepository` and `authorizationEngine`. It also
-exports the middleware factories, `createAccessContextRouter`, `canManagePlatformRole` and the
-domain types.
+**Wiring.** `index.ts` exports `createAuthzInfrastructure(db, { defaultRequirePlatformMfa })`;
+the composition root (`src/composition/container.ts`) calls it. It returns
+`authorizationRepository`, `auditLogRepository` and `authorizationEngine`. It also exports the
+middleware factories, `createAccessContextRouter`, `canManagePlatformRole` and the domain types.
 
 **Domain** (`domain/policies.ts`, pure functions):
 

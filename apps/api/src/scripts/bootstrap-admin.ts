@@ -1,8 +1,5 @@
-import { createDatabase } from '../db/client.js';
+import { createContainer } from '../composition/container.js';
 import { describeDatabaseError } from '../db/connection-error.js';
-import { createDrizzleAuthUserLookup } from '../modules/authn/infrastructure/user-lookup-repository.js';
-import { createAuthzInfrastructure } from '../modules/authz/index.js';
-import { createBootstrapSuperAdminUseCase } from '../modules/platform-admin/index.js';
 import { loadEnv } from '../shared/env.js';
 
 function parseEmailArgument(argv: string[]): string {
@@ -24,23 +21,13 @@ function parseEmailArgument(argv: string[]): string {
 async function main() {
   const email = parseEmailArgument(process.argv.slice(2));
   const env = loadEnv();
-  const database = createDatabase(env.databaseUrl);
+  const container = createContainer(env);
 
   try {
-    const authUserLookup = createDrizzleAuthUserLookup(database.db);
-    const authz = createAuthzInfrastructure(database.db);
-
-    const bootstrapSuperAdmin = createBootstrapSuperAdminUseCase({
-      unitOfWork: database.unitOfWork,
-      authorizationRepository: authz.authorizationRepository,
-      authUserLookup,
-      auditLog: authz.auditLogRepository,
-    });
-
-    const result = await bootstrapSuperAdmin(email);
+    const result = await container.platformAdmin.bootstrapSuperAdmin(email);
     console.log(JSON.stringify(result));
   } finally {
-    await database.close();
+    await container.close();
   }
 }
 

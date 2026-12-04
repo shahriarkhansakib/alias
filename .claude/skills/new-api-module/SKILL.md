@@ -36,14 +36,17 @@ four layers (`platform-admin` has no `infrastructure/`; `authn` wraps Better Aut
      (from `authn`).
    - Platform permission: `requirePlatformPermission(permission)`, which `src/app.ts` builds with
      `createRequirePlatformPermissionMiddleware(authz.authorizationEngine, permission)` (from
-     `authz`). See how `createPlatformAdminModule` receives it.
+     `authz`). See how `createPlatformAdminRouter` receives it.
    - Customer-only routes: `requireCustomerAccess`, built with
      `createRequireCustomerAccessMiddleware(authz.authorizationEngine)`.
    Apply them with `router.use(path, deps.requireAuth, ...)` before `router.openapi(...)`.
-7. `index.ts`: export a factory that wires repositories, use cases and the router (see
-   `createAuthzInfrastructure` and `createPlatformAdminModule`), plus type-only exports other
-   modules may need. Call it in `createApiApp` in `src/app.ts` and mount the router with
-   `app.route('/', router)`.
+7. `index.ts`: export factories that build the repositories and use cases (see
+   `createAuthzInfrastructure` and `createPlatformAdminUseCases`) and the router factory (see
+   `createPlatformAdminRouter`), plus type-only exports other modules may need. Call the
+   construction factories in `createContainer` (`src/composition/container.ts`) and add the
+   result to `AppContainer`; build the router in `createApiApp` in `src/app.ts` from the
+   container and mount it with `app.route('/', router)`. See "Composition root" in
+   `apps/api/AGENTS.md`.
 8. If the module needs a new permission, add it to `PlatformPermission` in
    `authz/domain/types.ts` and to the roles in `src/db/seed-roles.ts`.
 9. `AGENTS.md` in the module folder with three sections: **What it does**, **How it works**

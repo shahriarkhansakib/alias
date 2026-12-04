@@ -12,8 +12,12 @@ creates the first `super_admin`.
 
 The module has `domain/`, `application/` and `http/` but **no `infrastructure/`**: it owns no
 tables. It works through ports from `authz` (`AuthorizationRepositoryPort`, `AuditLogPort`) and
-`authn` (`AuthUserLookupPort`), passed in by `createPlatformAdminModule(deps)` in `index.ts`, plus
-`UnitOfWork` from `shared/ports.ts`.
+`authn` (`AuthUserLookupPort`), plus `UnitOfWork` from `shared/ports.ts`.
+
+**Wiring.** `index.ts` exports two factories. `createPlatformAdminUseCases(deps)` builds the five
+use cases from those ports; the composition root calls it (`container.platformAdmin`).
+`createPlatformAdminRouter(deps)` takes the use cases and the `requireAuth` /
+`requirePlatformPermission` guards; `createApiApp` calls it.
 
 **Use cases** (`application/`, each a `create<Action>UseCase(deps)` factory):
 
@@ -43,7 +47,8 @@ Only `super_admin` holds `platform:admins:manage`. The provision request accepts
 `roleKey: 'platform_admin'` (`ProvisionPlatformAdminRequestSchema`).
 
 **CLI.** `pnpm bootstrap:admin -- --email <verified-user-email>` runs
-`src/scripts/bootstrap-admin.ts`, which calls `createBootstrapSuperAdminUseCase`.
+`src/scripts/bootstrap-admin.ts`, which builds a container and calls
+`container.platformAdmin.bootstrapSuperAdmin`.
 
 **Audit actions:** `platform.admin.provision.succeeded` / `.rejected`,
 `platform.super_admin.bootstrap.succeeded` / `.idempotent` / `.rejected`,

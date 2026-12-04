@@ -11,7 +11,8 @@ description: Write or extend Vitest tests for the API organised into happy paths
   No database: fake the ports. Examples: `modules/authz/domain/policies.unit.test.ts`,
   `modules/authz/application/authorization-engine.unit.test.ts`, `shared/id.unit.test.ts`.
 - **Integration tests** (`*.integration.test.ts`) live in `apps/api/src/test/`. They build the
-  real app with `createApiApp` from `src/app.ts` and call it over HTTP against real Postgres
+  real app with `createApiApp(createContainer(env, overrides))` (`src/app.ts`,
+  `src/composition/container.ts`) and call it over HTTP against real Postgres
   (`docker compose up -d --wait`, then `pnpm db:migrate`). They reset the local database first.
   Read `apps/api/src/test/auth-platform.integration.test.ts` and the helpers next to it
   (`totp.ts`) before writing new helpers.
