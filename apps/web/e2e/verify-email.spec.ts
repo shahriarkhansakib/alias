@@ -137,6 +137,21 @@ test.describe('Email verification and sign-in errors', () => {
       await expect(page.getByText('whatever')).toHaveCount(0);
     });
 
+    // Inherited object keys: a plain `map[key] ?? fallback` lookup returns Object.prototype or a
+    // function for these, which crashed the page or rendered an empty banner.
+    for (const inheritedKey of ['__proto__', 'constructor', 'toString']) {
+      test(`?error=${inheritedKey} shows the generic message and the page still works`, async ({
+        page,
+      }) => {
+        await page.goto(`/login?error=${inheritedKey}`);
+
+        await expect(page.getByRole('main').getByRole('alert')).toHaveText(
+          'Google sign-in could not be completed. Please try again.',
+        );
+        await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+      });
+    }
+
     test('a 429 on sign-in shows the rate-limit message', async ({ page }) => {
       await rateLimit(page, '**/api/auth/sign-in/email');
       await page.goto('/login');

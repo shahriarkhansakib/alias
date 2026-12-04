@@ -198,6 +198,10 @@ be restarted (Better Auth's own rule).
 - The Google ID token (email, name, picture, `sub`) is stored in plain text in
   `account.id_token`. A `databaseHooks.account` hook could drop it before it is written; not done
   here.
+- Reset tokens still appear in the web host's request logs (Vercel), which we do not control: the
+  link hits `/api/auth/reset-password/<token>` on the web origin (our proxy), then the browser
+  lands on `/reset-password?token=…`. Accepted risk: a reset token is single-use (consumed on
+  reset) and expires after one hour (Better Auth's default `resetPasswordTokenExpiresIn`).
 
 **Permissions.** None. Every signed-in user passes `requireAuth`.
 

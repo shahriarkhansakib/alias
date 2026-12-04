@@ -32,6 +32,16 @@ const AUTH_ERROR_MESSAGES: Record<string, string> = {
 };
 
 /**
+ * The message `messages` holds under `key` as its own property, else `undefined`. Never index a
+ * map with a key from outside (`map[key]`): inherited keys such as `__proto__`, `constructor` or
+ * `toString` return `Object.prototype` or a function, which `??` does not replace, and React
+ * then throws or renders nothing.
+ */
+function ownMessage(messages: Record<string, string>, key: string): string | undefined {
+  return Object.hasOwn(messages, key) ? messages[key] : undefined;
+}
+
+/**
  * Message for an error from the Better Auth client. A known code wins (the 2FA lockout is a 429
  * with its own wording); any other 429 is the rate limit; anything else is `fallback`.
  */
@@ -42,7 +52,7 @@ export function formatAuthError(
   if (!error) {
     return fallback;
   }
-  const byCode = error.code ? AUTH_ERROR_MESSAGES[error.code] : undefined;
+  const byCode = error.code ? ownMessage(AUTH_ERROR_MESSAGES, error.code) : undefined;
   if (byCode) {
     return byCode;
   }
@@ -86,7 +96,7 @@ export function formatOAuthError(errorCode: string | null | undefined): string |
   if (!errorCode) {
     return null;
   }
-  return OAUTH_ERROR_MESSAGES[errorCode] ?? OAUTH_FALLBACK_MESSAGE;
+  return ownMessage(OAUTH_ERROR_MESSAGES, errorCode) ?? OAUTH_FALLBACK_MESSAGE;
 }
 
 /** `?error=` codes Better Auth adds to the verification link's callback. */

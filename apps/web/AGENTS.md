@@ -45,6 +45,10 @@ All flows are Better Auth's, called through `lib/auth-client.ts`.
   `formatOAuthError`, `formatVerificationLinkError`): a 429 is "Too many attempts. Please try again
   shortly.", known codes get plain language, anything else a fixed fallback. Never render text
   taken from the URL (such as `error_description`): anyone can craft a link to our pages.
+- **Look up URL-supplied keys with `Object.hasOwn` (or a `Map`), never `map[key] ?? fallback`.**
+  Inherited keys (`__proto__`, `constructor`, `toString`) return `Object.prototype` or a function,
+  so the fallback never fires and the page crashes or renders an empty message. `auth-errors.ts`
+  does this through `ownMessage`.
 
 ## Tests
 
