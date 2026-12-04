@@ -14,3 +14,4 @@ test-results/
 # Personal agent settings (not shared)
 .claude/settings.local.json
 CLAUDE.local.md
+next-env.d.ts
