@@ -3,18 +3,20 @@ import { createRoute } from '@hono/zod-openapi';
 import { Scalar } from '@scalar/hono-api-reference';
 import { HTTPException } from 'hono/http-exception';
 import type { AppContainer } from './composition/container.js';
-import { createAuthRouter, createRequireAuthMiddleware } from './modules/authn/index.js';
+import {
+  createAuthRouter,
+  createCsrfOriginMiddleware,
+  createRequireAuthMiddleware,
+} from './modules/authn/index.js';
 import {
   createAccessContextRouter,
   createRequireCustomerAccessMiddleware,
   createRequirePlatformPermissionMiddleware,
 } from './modules/authz/index.js';
 import { createPlatformAdminRouter } from './modules/platform-admin/index.js';
-import { AppError, ForbiddenError } from './shared/errors.js';
+import { AppError } from './shared/errors.js';
 import { createOpenAPIApp } from './shared/http/openapi.js';
 import { generateId } from './shared/id.js';
-
-const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 const healthRoute = createRoute({
   method: 'get',
@@ -41,17 +43,6 @@ const healthRoute = createRoute({
   },
 });
 
-function resolveHeaderOrigin(value: string | undefined): string | null {
-  if (!value) {
-    return null;
-  }
-  try {
-    return new URL(value).origin;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Builds the HTTP app from a container: middleware, routes, OpenAPI docs and error handling.
  * Constructs no repositories, use cases or adapters; those come from `createContainer`.
@@ -59,7 +50,6 @@ function resolveHeaderOrigin(value: string | undefined): string | null {
 export function createApiApp(container: AppContainer) {
   const { env, logger, database, authn, authz, platformAdmin } = container;
   const app = createOpenAPIApp();
-  const trustedOrigins = new Set(env.trustedOrigins.map((origin) => new URL(origin).origin));
 
   app.use('*', async (c, next) => {
     const incomingRequestId = c.req.header('x-request-id');
@@ -88,30 +78,8 @@ export function createApiApp(container: AppContainer) {
     }
   });
 
-  app.use('/api/v1/*', async (c, next) => {
-    if (!STATE_CHANGING_METHODS.has(c.req.method)) {
-      return next();
-    }
-
-    const originHeader = c.req.header('origin');
-    if (originHeader !== undefined) {
-      const origin = resolveHeaderOrigin(originHeader);
-      if (!origin || !trustedOrigins.has(origin)) {
-        throw new ForbiddenError('Untrusted request origin', 'CSRF_ORIGIN_INVALID');
-      }
-      return next();
-    }
-
-    const refererHeader = c.req.header('referer');
-    if (refererHeader !== undefined) {
-      const refererOrigin = resolveHeaderOrigin(refererHeader);
-      if (!refererOrigin || !trustedOrigins.has(refererOrigin)) {
-        throw new ForbiddenError('Untrusted request referer', 'CSRF_ORIGIN_INVALID');
-      }
-    }
-
-    return next();
-  });
+  // After request id and logging, so a CSRF rejection keeps its requestId and is logged.
+  app.use('/api/v1/*', createCsrfOriginMiddleware(env.trustedOrigins));
 
   app.openapi(healthRoute, async (c) => {
     await database.ping();
