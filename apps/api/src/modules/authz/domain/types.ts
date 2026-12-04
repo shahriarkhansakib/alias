@@ -54,14 +54,3 @@ export interface ResolvedAccessState {
   accessContext: AccessContext;
   permissions: PlatformPermission[];
 }
-
-export interface AuditLogEntry {
-  actorUserId: string | null;
-  actorType: 'admin' | 'user' | 'system';
-  action: string;
-  outcome: 'success' | 'rejected' | 'noop';
-  targetType: string;
-  targetId: string | null;
-  requestId: string | null;
-  metadata?: Record<string, unknown>;
-}

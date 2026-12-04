@@ -1,9 +1,8 @@
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { generateId } from '../../../shared/id.js';
-import type { TransactionContext } from '../../../shared/ports.js';
-import type { AuditLogPort } from '../domain/ports.js';
-import type { AuditLogEntry } from '../domain/types.js';
-import { auditLogs } from './schema.js';
+import type { AuditLogEntry, AuditLogPort } from '../shared/audit.js';
+import { generateId } from '../shared/id.js';
+import type { TransactionContext } from '../shared/unit-of-work.js';
+import { auditLogs } from './audit-log-schema.js';
 
 function resolveExecutor(
   db: NodePgDatabase<Record<string, unknown>>,
