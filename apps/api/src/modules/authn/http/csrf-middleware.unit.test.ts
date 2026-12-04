@@ -58,7 +58,9 @@ describe('createCsrfOriginMiddleware', () => {
         expect(response.status).toBe(200);
       },
     );
+  });
 
+  describe('edge cases', () => {
     it('lets a safe method through even when the request is cross-site', async () => {
       const response = await send('GET', {
         origin: 'https://evil.example',
@@ -67,9 +69,7 @@ describe('createCsrfOriginMiddleware', () => {
       });
       expect(response.status).toBe(200);
     });
-  });
 
-  describe('edge cases', () => {
     it('lets a request with no cookie and no Origin or Referer through (server-to-server)', async () => {
       const response = await send('POST');
       expect(response.status).toBe(200);
@@ -126,14 +126,6 @@ describe('createCsrfOriginMiddleware', () => {
       });
       expect(response.status).toBe(200);
     });
-
-    it('matches the port exactly', async () => {
-      const response = await send('POST', {
-        origin: 'http://localhost:3001',
-        cookie: SESSION_COOKIE,
-      });
-      await expectCsrfRejection(response, 'Untrusted request origin');
-    });
   });
 
   describe('error cases', () => {
@@ -162,6 +154,14 @@ describe('createCsrfOriginMiddleware', () => {
       ['scheme-only', 'http://'],
     ])('rejects an %s Origin', async (_label, origin) => {
       const response = await send('POST', { origin, cookie: SESSION_COOKIE });
+      await expectCsrfRejection(response, 'Untrusted request origin');
+    });
+
+    it('rejects an Origin that differs only by port', async () => {
+      const response = await send('POST', {
+        origin: 'http://localhost:3001',
+        cookie: SESSION_COOKIE,
+      });
       await expectCsrfRejection(response, 'Untrusted request origin');
     });
 

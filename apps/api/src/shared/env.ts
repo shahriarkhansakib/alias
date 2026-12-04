@@ -78,6 +78,14 @@ const EnvSchema = z.object({
         .map((entry) => entry.trim())
         .filter((entry) => entry.length > 0);
       for (const entry of entries) {
+        if (/[*?]/.test(entry)) {
+          ctx.addIssue({
+            code: 'custom',
+            input: entry,
+            message: `Invalid entry "${entry}": wildcards are not supported; list each origin, such as https://pr-12.app.example.com`,
+          });
+          continue;
+        }
         const origin = toHttpOrigin(entry);
         if (origin === null) {
           ctx.addIssue({

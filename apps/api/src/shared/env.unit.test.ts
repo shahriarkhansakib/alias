@@ -128,6 +128,19 @@ describe('env validation', () => {
       expect(message).not.toContain('"https://app.example"');
     });
 
+    it.each(['https://*.vercel.app', 'https://pr-?.vercel.app'])(
+      'rejects the wildcard TRUSTED_ORIGINS entry "%s" instead of matching it literally',
+      (entry) => {
+        const message = errorMessage({
+          ...VALID,
+          TRUSTED_ORIGINS: `http://localhost:3000, ${entry}`,
+        });
+        expect(message).toContain('(1 problem)');
+        expect(message).toContain(`Invalid entry "${entry}": wildcards are not supported`);
+        expect(message).toContain('→ at TRUSTED_ORIGINS');
+      },
+    );
+
     it('makes loadEnv print the report and exit with code 1, without a stack trace', () => {
       const result = spawnSync(
         process.execPath,

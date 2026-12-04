@@ -48,7 +48,9 @@ session without refreshing it.
 **CSRF.** `http/csrf-middleware.ts` (`createCsrfOriginMiddleware(env.trustedOrigins)`) is mounted
 on `/api/v1/*` in `src/app.ts`, after the request-id and logging middleware so a rejection keeps
 its `requestId` and is logged. `/api/auth/*` is not covered: Better Auth runs its own origin check
-there with the same `trustedOrigins`. For each request, in order:
+there. It uses the same `trustedOrigins` but is not the same check: it also trusts
+`BETTER_AUTH_URL`, and it would accept wildcard patterns (which `loadEnv` rejects so the two checks
+cannot disagree). For each request, in order:
 
 1. `GET`, `HEAD` and `OPTIONS` pass. Every other method is checked (an allow-list of safe methods,
    not a deny-list of unsafe ones).
@@ -61,15 +63,17 @@ there with the same `trustedOrigins`. For each request, in order:
    `requireAuth` decides.
 
 Every rejection is a `ForbiddenError` with code `CSRF_ORIGIN_INVALID`, so a 403 in the shared
-error envelope. Trusted origins are matched exactly (scheme, host and port); `loadEnv` validates
-and normalises `TRUSTED_ORIGINS`, and wildcards are not supported here.
+error envelope. Trusted origins are matched exactly (scheme, host and port). `loadEnv` validates
+`TRUSTED_ORIGINS`: each entry must be an http(s) URL, is normalised to its origin, and may not
+contain a wildcard (`*` or `?`), so a bad entry fails at startup instead of rejecting requests.
 
 The policy rests on these assumptions. Each one breaks it silently if forgotten:
 
 - **Browsers talk only to the web origin.** `/api/*` goes through the Next.js proxy
   (`apps/web/src/app/api/[...path]/route.ts`), which forwards `origin`, `referer`, `cookie` and
-  `sec-fetch-site` / `sec-fetch-mode` / `sec-fetch-dest`, so `Sec-Fetch-Site` is judged against
-  the web origin. If a browser ever calls the API host directly from another site (say
+  `sec-fetch-site`, so `Sec-Fetch-Site` is judged against the web origin. (It also passes
+  `sec-fetch-dest` and `sec-fetch-mode`, but Node's `fetch` replaces `sec-fetch-mode` with `cors`;
+  the middleware reads only `sec-fetch-site`.) If a browser ever calls the API host directly from another site (say
   `*.vercel.app` → `*.up.railway.app`), every state-changing request is `cross-site` and gets 403.
 - **Server-side web code that sends a state-changing request with the user's cookie must send a
   trusted `Origin`.** Otherwise rule 5 rejects it. Today `apps/web/src/lib/server-api.ts` sends
