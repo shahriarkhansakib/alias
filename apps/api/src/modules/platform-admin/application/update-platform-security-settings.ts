@@ -1,6 +1,7 @@
+import type { AuditLogPort } from '../../../shared/audit.js';
 import { ConflictError } from '../../../shared/errors.js';
-import type { TransactionContext, UnitOfWork } from '../../../shared/ports.js';
-import type { AuditLogPort, AuthorizationRepositoryPort } from '../../authz/index.js';
+import type { TransactionContext, UnitOfWork } from '../../../shared/unit-of-work.js';
+import type { AuthorizationRepositoryPort } from '../../authz/index.js';
 import type {
   PlatformSecuritySettingsResult,
   UpdatePlatformSecuritySettingsInput,

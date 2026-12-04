@@ -8,6 +8,7 @@ import { user } from '../db/schema.js';
 import { loadEnv } from '../shared/env.js';
 import { generateId } from '../shared/id.js';
 import type { EmailMessage, MailerPort } from '../shared/ports.js';
+import { openTestDatabase, type TestDatabase } from './database.js';
 
 const TRUSTED_ORIGIN = 'http://localhost:3000';
 
@@ -29,16 +30,19 @@ describe('composition root against PostgreSQL', () => {
   };
 
   let container: AppContainer;
+  let database: TestDatabase;
   let api: ReturnType<typeof createApiApp>;
 
   beforeAll(async () => {
     await resetLocalDatabase(env.databaseUrl);
     container = createContainer(env, { mailer: captureMailer });
+    database = openTestDatabase(env);
     api = createApiApp(container);
   });
 
   afterAll(async () => {
     await container.close();
+    await database.close();
   });
 
   describe('happy paths', () => {
@@ -74,10 +78,7 @@ describe('composition root against PostgreSQL', () => {
       expect(res.status).toBe(200);
       const verification = sentEmails.find((message) => message.to === email);
       expect(verification?.subject).toBe('Verify your Alias email address');
-      const [created] = await container.database.db
-        .select()
-        .from(user)
-        .where(eq(user.email, email));
+      const [created] = await database.db.select().from(user).where(eq(user.email, email));
       expect(created?.emailVerified).toBe(false);
     });
   });

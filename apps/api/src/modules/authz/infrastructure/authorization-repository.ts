@@ -1,7 +1,8 @@
 import { and, count, desc, eq } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { resolveExecutor } from '../../../db/executor.js';
 import { generateId } from '../../../shared/id.js';
-import type { TransactionContext } from '../../../shared/ports.js';
+import type { TransactionContext } from '../../../shared/unit-of-work.js';
 import type {
   AuthorizationRepositoryPort,
   CreatePlatformRoleAssignmentInput,
@@ -21,13 +22,6 @@ import {
   rolePermissions,
   roles,
 } from './schema.js';
-
-function resolveExecutor(
-  db: NodePgDatabase<Record<string, unknown>>,
-  tx?: TransactionContext,
-): NodePgDatabase<Record<string, unknown>> {
-  return (tx as unknown as NodePgDatabase<Record<string, unknown>> | undefined) ?? db;
-}
 
 function mapAssignmentRow(
   row: typeof platformRoleAssignments.$inferSelect,

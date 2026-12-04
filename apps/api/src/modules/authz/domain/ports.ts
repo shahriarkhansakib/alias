@@ -1,4 +1,4 @@
-import type { TransactionContext } from '../../../shared/ports.js';
+import type { TransactionContext } from '../../../shared/unit-of-work.js';
 import type { AuthenticatedIdentity } from '../../authn/index.js';
 import type {
   AccessContext,

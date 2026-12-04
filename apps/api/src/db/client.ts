@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
-import type { TransactionContext, UnitOfWork } from '../shared/ports.js';
+import type { TransactionContext, UnitOfWork } from '../shared/unit-of-work.js';
 import * as schema from './schema.js';
 
 export type AppDatabase = NodePgDatabase<typeof schema>;

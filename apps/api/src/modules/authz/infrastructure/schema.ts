@@ -89,5 +89,4 @@ export const authzSchema = {
   rolePermissions,
   platformRoleAssignments,
   platformSecuritySettings,
-  auditLogs,
 };

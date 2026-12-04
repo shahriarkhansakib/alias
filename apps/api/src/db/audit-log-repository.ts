@@ -3,17 +3,9 @@ import type { AuditLogEntry, AuditLogPort } from '../shared/audit.js';
 import { generateId } from '../shared/id.js';
 import type { TransactionContext } from '../shared/unit-of-work.js';
 import { auditLogs } from './audit-log-schema.js';
+import { resolveExecutor } from './executor.js';
 
-function resolveExecutor(
-  db: NodePgDatabase<Record<string, unknown>>,
-  tx?: TransactionContext,
-): NodePgDatabase<Record<string, unknown>> {
-  return (tx as unknown as NodePgDatabase<Record<string, unknown>> | undefined) ?? db;
-}
-
-export function createDrizzleAuditLogRepository(
-  db: NodePgDatabase<Record<string, unknown>>,
-): AuditLogPort {
+export function createDrizzleAuditLog(db: NodePgDatabase<Record<string, unknown>>): AuditLogPort {
   return {
     async append(entry: AuditLogEntry, tx?: TransactionContext): Promise<void> {
       const executor = resolveExecutor(db, tx);

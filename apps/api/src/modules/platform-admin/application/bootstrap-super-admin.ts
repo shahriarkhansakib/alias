@@ -1,9 +1,13 @@
+import {
+  type AuditLogPort,
+  AuditRejectedError,
+  runWithRejectionAudit,
+} from '../../../shared/audit.js';
 import { ConflictError, InternalError, NotFoundError } from '../../../shared/errors.js';
-import type { UnitOfWork } from '../../../shared/ports.js';
+import type { UnitOfWork } from '../../../shared/unit-of-work.js';
 import type { AuthUserLookupPort } from '../../authn/index.js';
-import type { AuditLogPort, AuthorizationRepositoryPort } from '../../authz/index.js';
+import type { AuthorizationRepositoryPort } from '../../authz/index.js';
 import { type BootstrapSuperAdminResult, SUPER_ADMIN_BOOTSTRAP_LOCK_KEY } from '../domain/types.js';
-import { AuditRejectedError, runWithRejectionAudit } from './audit-rejection.js';
 
 export function createBootstrapSuperAdminUseCase(deps: {
   unitOfWork: UnitOfWork;
