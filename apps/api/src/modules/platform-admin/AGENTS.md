@@ -11,8 +11,9 @@ creates the first `super_admin`.
 ## How it works
 
 The module has `domain/`, `application/` and `http/` but **no `infrastructure/`**: it owns no
-tables. It works through ports from `authz` (`AuthorizationRepositoryPort`, `AuditLogPort`) and
-`authn` (`AuthUserLookupPort`), plus `UnitOfWork` from `shared/ports.ts`.
+tables. It works through ports from `authz` (`AuthorizationRepositoryPort`) and `authn`
+(`AuthUserLookupPort`), plus the shared kernel: `UnitOfWork` from `shared/unit-of-work.ts` and
+`AuditLogPort` from `shared/audit.ts` (the container passes `container.auditLog`).
 
 **Wiring.** `index.ts` exports two factories. `createPlatformAdminUseCases(deps)` builds the five
 use cases from those ports; the composition root calls it (`container.platformAdmin`).
@@ -29,8 +30,8 @@ use cases from those ports; the composition root calls it (`container.platformAd
 | `createUpdatePlatformSecuritySettingsUseCase` | Upserts `require_platform_mfa` and appends `platform.security.mfa_policy_updated` in one transaction. Refuses to turn the policy on if the caller has no 2FA (409 `MFA_SETUP_REQUIRED_BEFORE_ENFORCEMENT`). |
 | `createBootstrapSuperAdminUseCase` | Makes the first `super_admin` under a Postgres advisory lock. Idempotent for the same user; rejects a second `super_admin`. |
 
-**Rejection auditing.** `application/audit-rejection.ts` (`AuditRejectedError`,
-`runWithRejectionAudit`): a use case throws `AuditRejectedError` inside the transaction; after the
+**Rejection auditing.** `shared/audit.ts` (`AuditRejectedError`, `runWithRejectionAudit`; see
+"Transactions and audit" in `apps/api/AGENTS.md`): a use case throws `AuditRejectedError` inside the transaction; after the
 rollback, the rejection audit row is written outside it, so failed attempts are still recorded.
 
 **Endpoints** (`http/routes.ts`; all need `requireAuth` and a platform permission, checked by

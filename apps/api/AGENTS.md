@@ -25,7 +25,12 @@ src/
     container.ts         createContainer(env, overrides?): the composition root (see below)
   db/
     client.ts            pg pool, Drizzle instance and the UnitOfWork implementation
-    schema.ts            aggregator: re-exports every module's tables (drizzle-kit reads this)
+    executor.ts          resolveExecutor(db, tx?): the transaction when given, else the database.
+                         Every repository uses it. Imports only types (no cycle with schema.ts)
+    audit-log-schema.ts  the audit_logs table (shared, owned by no module)
+    audit-log-repository.ts  createDrizzleAuditLog(db): the AuditLogPort adapter
+    schema.ts            aggregator: re-exports every module's tables and the shared ones
+                         (drizzle-kit reads this)
     migrate.ts           pnpm db:migrate: applyMigrations(), then the mandatory seeds
     mandatory-seeds.ts   MANDATORY_SEEDS: data the app cannot run without (idempotent;
                          never demo data). Add new mandatory seeds here
@@ -62,10 +67,14 @@ src/
     id.ts                generateId(): UUIDv7 primary keys
     logger.ts            createLogger(level, { pretty }): pino with redaction of cookies,
                          tokens, passwords and secrets
-    ports.ts             MailerPort, UnitOfWork, TransactionContext
+    ports.ts             MailerPort, EmailMessage
+    unit-of-work.ts      UnitOfWork, TransactionContext (shared kernel)
+    audit.ts             AuditLogEntry, AuditLogPort, AuditRejectedError, runWithRejectionAudit
+                         (shared kernel; see "Transactions and audit")
     email/               nodemailer MailerPort adapter
     http/                createOpenAPIApp() and the Hono AppEnv type
-  test/                  integration tests (*.integration.test.ts) and their helpers
+  test/                  integration tests (*.integration.test.ts) and their helpers;
+                         database.ts: openTestDatabase(env), a raw Drizzle handle for tests
 ```
 
 ## Composition root
@@ -76,22 +85,33 @@ adapters. `createContainer(env, overrides?)` returns a typed `AppContainer`:
 | Field | What it is |
 | --- | --- |
 | `env`, `logger` | The validated config and the pino logger (pretty only in development) |
-| `database` | `db`, `unitOfWork` and `ping()` from `db/client.ts` |
+| `database` | `unitOfWork` and `ping()` from `db/client.ts`. No raw Drizzle client (see below) |
 | `mailer` | The nodemailer adapter, or the `mailer` override |
+| `auditLog` | The shared `AuditLogPort` (`db/audit-log-repository.ts`), or the `auditLog` override |
 | `authn`, `authz` | Each module's infrastructure, from its barrel |
 | `platformAdmin` | The platform-admin use cases (`createPlatformAdminUseCases`) |
 | `close()` | Ends the pool; safe to call more than once |
 
 - Nothing connects on construction: the pool is lazy, so a container builds even when Postgres is
   down (`/health` then answers 500 `INTERNAL_ERROR`).
-- `overrides` holds only what tests need: `mailer`, `rateLimitEnabled` (default
+- `overrides` holds only what tests need: `mailer`, `auditLog`, `rateLimitEnabled` (default
   `AUTH_RATE_LIMIT_ENABLED`) and `defaultRequirePlatformMfa` (default: on, except in development).
+- **No raw `db` on the container** (decided in #8). Lint boundaries are checked only on imports;
+  a Drizzle client on the container would let any route or script reach every table at runtime
+  and bypass them. Modules get the client only through their own factories, called here. Tests
+  that need raw SQL open their own handle with `openTestDatabase(env)` (`src/test/database.ts`)
+  and close it in `afterAll`. The `src/db/` scripts call `createDatabase` themselves.
+- **`close()` closes everything the container opens**, in reverse order of creation, and stays
+  safe to call more than once. Today that is the pool; anything added later (pg-boss, R2 clients,
+  an SMTP pool) gets its own step in `close()`.
 - `createApiApp(container)` builds only HTTP: middleware, the auth guards
   (`requireAuth`, `requireCustomerAccess`, `requirePlatformPermission`), routers, docs and error
   handling. `server.ts`, `scripts/bootstrap-admin.ts` and the integration tests all build through
   `createContainer`.
 - The container imports modules only through their `index.ts` barrels; `pnpm lint:arch` enforces
-  this for all of `src/` outside `modules/` (except `db/schema.ts`).
+  this for all of `src/` outside `modules/`. Exceptions: `db/schema.ts` (the aggregator), and
+  `db/*-schema.ts` table files, which may import a module's `infrastructure/schema.ts` for a
+  foreign key and nothing else.
 - A new module exports factories for its infrastructure and use cases plus its router factory;
   call the factories in `createContainer`, add the result to `AppContainer`, and mount the router
   in `createApiApp`.
@@ -101,7 +121,7 @@ adapters. `createContainer(env, overrides?)` returns a typed `AppContainer`:
 | Module | Responsibility |
 | --- | --- |
 | `authn` | Better Auth sessions and identity: email/password, verification, Google OAuth, TOTP 2FA, rate limits. Never imports `authz` or `platform-admin`. |
-| `authz` | `AuthorizationEngine` backed by Postgres: roles, permissions, platform role assignments, security settings, audit logs. Has all four layers. |
+| `authz` | `AuthorizationEngine` backed by Postgres: roles, permissions, platform role assignments, security settings. Has all four layers. |
 | `platform-admin` | Platform control plane endpoints, guarded security policy, `super_admin` bootstrap CLI. Owns no tables (no `infrastructure/`). |
 
 Module names are listed in `MODULES` in `packages/config/eslint-arch.mjs`; the boundary rules cover
@@ -118,8 +138,30 @@ only modules listed there.
   are only for the experience.
 - State changes that matter (role changes, policy changes; planned: approvals) write an
   `audit_logs` row in the same `UnitOfWork` transaction. Rejected attempts are audited too, after
-  the rollback (see `platform-admin`'s `runWithRejectionAudit`).
+  the rollback. See "Transactions and audit".
 - Schema changes go through the `db-migration` skill; never edit an applied migration.
+
+## Transactions and audit
+
+The audit log is shared, not owned by a module: `shared/audit.ts` holds `AuditLogPort`
+(`append(entry, tx?)`) and `AuditLogEntry`; `db/audit-log-repository.ts` is the Drizzle adapter;
+the container builds one (`container.auditLog`) and passes it to every module that audits. Any
+module may take it, `authn` included, without importing another module.
+
+- **One transaction per multi-step change.** Wrap the whole change in one
+  `unitOfWork.runInTransaction(fn)` (or `runWithAdvisoryLock(key, fn)` when concurrent calls must
+  queue, as in the `super_admin` bootstrap). Pass `tx` to every repository call **and** to
+  `auditLog.append(entry, tx)`. If anything throws, the change and its audit row both roll back.
+- **Rejections are audited outside it.** Inside the transaction, throw
+  `new AuditRejectedError(entry, domainError)`. Wrap the call in
+  `runWithRejectionAudit(auditLog, () => unitOfWork.runInTransaction(...))`: after the rollback it
+  appends the `rejected` entry without `tx`, so it commits on its own, then throws `domainError`.
+  A check before any transaction (such as the role hierarchy) may simply `append(entry)` and throw.
+- `append` without `tx` writes on its own; use it only for rejections and one-off events.
+- `shared/audit.ts` and `shared/unit-of-work.ts` are the shared kernel: every application layer
+  imports them, so `pnpm lint:arch` holds them to the application-layer bans (no Hono, Drizzle,
+  `pg`, Better Auth, nodemailer, pino, Scalar, `src/db`, `shared/http`, `shared/email`) plus no
+  module at all.
 
 ## Running and logging
 

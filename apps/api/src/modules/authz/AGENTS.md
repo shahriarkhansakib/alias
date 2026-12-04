@@ -7,14 +7,15 @@ layers and is the template for new modules.
 
 Decides whether a signed-in user acts as a customer (`principalType: 'user'`) or a platform
 administrator (`principalType: 'admin'`), which platform permissions they hold, and whether the
-platform 2FA policy applies to them. Stores roles, permissions, role assignments, the platform
-security settings and the audit log.
+platform 2FA policy applies to them. Stores roles, permissions, role assignments and the platform
+security settings. The audit log is shared, not owned here: see "Transactions and audit" in
+`apps/api/AGENTS.md`.
 
 ## How it works
 
 **Wiring.** `index.ts` exports `createAuthzInfrastructure(db, { defaultRequirePlatformMfa })`;
 the composition root (`src/composition/container.ts`) calls it. It returns
-`authorizationRepository`, `auditLogRepository` and `authorizationEngine`. It also exports the
+`authorizationRepository` and `authorizationEngine`. It also exports the
 middleware factories, `createAccessContextRouter`, `canManagePlatformRole` and the domain types.
 
 **Domain** (`domain/policies.ts`, pure functions):
@@ -33,9 +34,10 @@ middleware factories, `createAccessContextRouter`, `canManagePlatformRole` and t
 `resolveAccessState`, `resolveAccessContext`, `authorize`, `requireCustomerAccess`,
 `requirePlatformAccess`.
 
-**Ports** (`domain/ports.ts`): `AuthorizationRepositoryPort`, `AuditLogPort` (`append(entry, tx?)`),
-`AuthorizationEnginePort`. Repository methods accept an optional `TransactionContext` so callers can
-run them inside `UnitOfWork`.
+**Ports** (`domain/ports.ts`): `AuthorizationRepositoryPort` and `AuthorizationEnginePort`.
+Repository methods accept an optional `TransactionContext` (`shared/unit-of-work.ts`) so callers
+can run them inside `UnitOfWork`; the repository picks its executor with `db/executor.ts`'s
+`resolveExecutor`.
 
 **Tables** (`infrastructure/schema.ts`):
 
@@ -45,7 +47,6 @@ run them inside `UnitOfWork`.
 | `role_permissions` | `platform:status:read` (both roles), `platform:admins:manage` (`super_admin` only). |
 | `platform_role_assignments` | One active assignment per user; at most one active `super_admin` (partial unique indexes). |
 | `platform_security_settings` | Single row `id = 'default'` with `require_platform_mfa`. |
-| `audit_logs` | `actor_user_id`, `actor_type`, `action`, `outcome` (`success` / `rejected` / `noop`), `target_type`, `target_id`, `request_id`, `metadata`. |
 
 **Endpoints**
 
