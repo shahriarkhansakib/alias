@@ -60,8 +60,8 @@ test.describe('Register: check your email and send again', () => {
   });
 
   test.describe('error cases', () => {
-    test('shows a retry message when the resend request fails', async ({ page }) => {
-      await register(page, `resend-error-${Date.now()}@example.com`);
+    test('shows the rate-limit message when the resend is rate limited', async ({ page }) => {
+      await register(page, `resend-429-${Date.now()}@example.com`);
       await page.route('**/api/auth/send-verification-email', (route) =>
         route.fulfill({
           status: 429,
@@ -73,10 +73,29 @@ test.describe('Register: check your email and send again', () => {
       await page.clock.runFor(30_000);
       await page.getByRole('button', { name: 'Send again', exact: true }).click();
 
-      await expect(
-        page.getByText('We could not send another link right now. Please try again in a moment.'),
-      ).toBeVisible();
+      await expect(page.getByRole('main').getByRole('alert')).toHaveText(
+        'Too many attempts. Please try again shortly.',
+      );
       await expect(page.getByText('Check your email')).toBeVisible();
+      await expect(page.getByRole('button', { name: /^Send again/ })).toBeDisabled();
+    });
+
+    test('shows a retry message when the resend request fails', async ({ page }) => {
+      await register(page, `resend-error-${Date.now()}@example.com`);
+      await page.route('**/api/auth/send-verification-email', (route) =>
+        route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ message: 'Internal Server Error' }),
+        }),
+      );
+
+      await page.clock.runFor(30_000);
+      await page.getByRole('button', { name: 'Send again', exact: true }).click();
+
+      await expect(page.getByRole('main').getByRole('alert')).toHaveText(
+        'We could not send another link right now. Please try again in a moment.',
+      );
       await expect(page.getByRole('button', { name: /^Send again/ })).toBeDisabled();
     });
   });

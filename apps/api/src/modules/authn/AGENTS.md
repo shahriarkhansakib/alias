@@ -90,7 +90,13 @@ non-browser client that sets them carries no victim's cookies.
 sign-up returns without waiting for SMTP. On failure `deliver()` logs one line (user id, error
 code, message; no stack, no address) and does not rethrow. The register page therefore always
 shows "Check your email" and offers "Send again" (30 s cooldown) through Better Auth's existing
-`/api/auth/send-verification-email` endpoint; it never reveals whether delivery worked.
+`/api/auth/send-verification-email` endpoint; it never reveals whether delivery worked. The web
+app sets the verification `callbackURL` to `/verify-email` (which shows a failed link's
+`?error=` and offers a resend) and the reset `redirectTo` to `/reset-password`. Login offers a
+resend on `EMAIL_NOT_VERIFIED`; `emailVerification.sendOnSignIn` stays off on purpose, so a
+sign-in attempt never sends mail by itself. The reset link carries its token in the path
+(`/api/auth/reset-password/<token>`), so the request log redacts it (see `apps/api/AGENTS.md`,
+logging).
 In development Nodemailer uses short timeouts (`DEVELOPMENT_SMTP_TIMEOUTS`: 5 s connect, 5 s
 greeting, 10 s socket).
 
