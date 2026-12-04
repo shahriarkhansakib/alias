@@ -12,6 +12,7 @@ export type {
   SessionResolverPort,
 } from './domain/ports.js';
 export type { AuthenticatedIdentity, AuthUserRecord } from './domain/types.js';
+export { createCsrfOriginMiddleware } from './http/csrf-middleware.js';
 export { createRequireAuthMiddleware } from './http/middleware.js';
 export { createAuthRouter } from './http/routes.js';
 

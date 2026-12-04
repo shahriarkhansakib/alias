@@ -65,6 +65,18 @@ describe('env validation', () => {
       expect(result.ok && result.config.trustedOrigins).toEqual(['https://app.example']);
     });
 
+    it('normalises TRUSTED_ORIGINS entries to origins and drops duplicates', () => {
+      const result = parseEnv({
+        ...VALID,
+        TRUSTED_ORIGINS:
+          'http://localhost:3000/some/path, HTTPS://App.Example, https://app.example/',
+      });
+      expect(result.ok && result.config.trustedOrigins).toEqual([
+        'http://localhost:3000',
+        'https://app.example',
+      ]);
+    });
+
     it('uses the singular "problem" for a single issue', () => {
       expect(errorMessage({ ...VALID, DATABASE_URL: undefined })).toMatch(
         /^Invalid environment configuration \(1 problem\):/,
@@ -102,6 +114,18 @@ describe('env validation', () => {
         expect(message).toContain(`→ at ${name}`);
       }
       expect(message).toContain('Too short: use a random string of at least 32 characters');
+    });
+
+    it('names TRUSTED_ORIGINS and the bad entry when an entry is not an http(s) origin', () => {
+      const message = errorMessage({
+        ...VALID,
+        TRUSTED_ORIGINS: 'https://app.example, not a url, localhost:3000',
+      });
+      expect(message).toContain('(2 problems)');
+      expect(message).toContain('Invalid entry "not a url"');
+      expect(message).toContain('Invalid entry "localhost:3000"');
+      expect(message).toContain('→ at TRUSTED_ORIGINS');
+      expect(message).not.toContain('"https://app.example"');
     });
 
     it('makes loadEnv print the report and exit with code 1, without a stack trace', () => {

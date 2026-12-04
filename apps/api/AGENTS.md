@@ -18,8 +18,9 @@ Owns authentication, authorization and the platform admin control plane today. P
 
 ```
 src/
-  app.ts                 createApiApp(container): middleware (request id, CSRF origin check),
-                         auth guards, routers, OpenAPI docs, errors. Constructs nothing else
+  app.ts                 createApiApp(container): middleware (request id, then authn's CSRF
+                         middleware on /api/v1/*), auth guards, routers, OpenAPI docs, errors.
+                         Constructs nothing else
   server.ts              loadEnv(), createContainer(env), startup ping, HTTP server, shutdown
   composition/
     container.ts         createContainer(env, overrides?): the composition root (see below)
@@ -61,7 +62,8 @@ src/
                          (createContainer, then platformAdmin.bootstrapSuperAdmin)
   shared/
     env.ts               loadEnv(): validated environment config; read env vars through it.
-                         parseEnv() / formatEnvError() for the readable error report
+                         parseEnv() / formatEnvError() for the readable error report.
+                         TRUSTED_ORIGINS is validated and normalised to origins here
     errors.ts            AppError and its subclasses: ValidationError, UnauthorizedError,
                          ForbiddenError, NotFoundError, ConflictError, RateLimitError, InternalError
     id.ts                generateId(): UUIDv7 primary keys

@@ -43,6 +43,19 @@ const booleanFlagSchema = z
     return undefined;
   });
 
+/** The `scheme://host[:port]` origin of an http(s) URL, or null if it is not one. */
+function toHttpOrigin(value: string): string | null {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      return null;
+    }
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
 const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
@@ -55,7 +68,31 @@ const EnvSchema = z.object({
     .min(32, 'Too short: use a random string of at least 32 characters'),
   BETTER_AUTH_URL: z.url().default('http://localhost:3000'),
   WEB_ORIGIN: z.url().default('http://localhost:3000'),
-  TRUSTED_ORIGINS: z.string().default('http://localhost:3000'),
+  TRUSTED_ORIGINS: z
+    .string()
+    .default('http://localhost:3000')
+    .transform((value, ctx) => {
+      const origins: string[] = [];
+      const entries = value
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0);
+      for (const entry of entries) {
+        const origin = toHttpOrigin(entry);
+        if (origin === null) {
+          ctx.addIssue({
+            code: 'custom',
+            input: entry,
+            message: `Invalid entry "${entry}": use a comma-separated list of http(s) origins, such as https://app.example.com`,
+          });
+          continue;
+        }
+        if (!origins.includes(origin)) {
+          origins.push(origin);
+        }
+      }
+      return origins;
+    }),
   SMTP_HOST: z.string().min(1).default('127.0.0.1'),
   SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(12025),
   SMTP_SECURE: booleanFlagSchema.transform((value) => value ?? false),
@@ -76,6 +113,7 @@ export interface AppEnvConfig {
   betterAuthSecret: string;
   betterAuthUrl: string;
   webOrigin: string;
+  /** Normalised `scheme://host[:port]` origins, without duplicates; never empty. */
   trustedOrigins: string[];
   smtpHost: string;
   smtpPort: number;
@@ -141,17 +179,9 @@ export function loadEnv(overrides?: Partial<NodeJS.ProcessEnv>): AppEnvConfig {
 }
 
 function toAppEnvConfig(parsed: z.output<typeof EnvSchema>): AppEnvConfig {
-  const trustedOrigins = Array.from(
-    new Set(
-      parsed.TRUSTED_ORIGINS.split(',')
-        .map((origin) => origin.trim())
-        .filter((origin) => origin.length > 0),
-    ),
-  );
-
-  if (trustedOrigins.length === 0) {
-    trustedOrigins.push(new URL(parsed.WEB_ORIGIN).origin);
-  }
+  const webOrigin = new URL(parsed.WEB_ORIGIN).origin;
+  const trustedOrigins =
+    parsed.TRUSTED_ORIGINS.length > 0 ? [...parsed.TRUSTED_ORIGINS] : [webOrigin];
 
   return {
     nodeEnv: parsed.NODE_ENV,
@@ -160,7 +190,7 @@ function toAppEnvConfig(parsed: z.output<typeof EnvSchema>): AppEnvConfig {
     databaseUrl: parsed.DATABASE_URL,
     betterAuthSecret: parsed.BETTER_AUTH_SECRET,
     betterAuthUrl: parsed.BETTER_AUTH_URL,
-    webOrigin: new URL(parsed.WEB_ORIGIN).origin,
+    webOrigin,
     trustedOrigins,
     smtpHost: parsed.SMTP_HOST,
     smtpPort: parsed.SMTP_PORT,
