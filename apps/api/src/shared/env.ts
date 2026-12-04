@@ -56,62 +56,147 @@ function toHttpOrigin(value: string): string | null {
   }
 }
 
-const EnvSchema = z.object({
-  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
-  API_HOST: z.string().min(1).default('0.0.0.0'),
-  DATABASE_URL: z
-    .string('Missing: set it to your Postgres connection URL')
-    .min(1, 'Missing: set it to your Postgres connection URL'),
-  BETTER_AUTH_SECRET: z
-    .string('Missing: set it to a random string of at least 32 characters')
-    .min(32, 'Too short: use a random string of at least 32 characters'),
-  BETTER_AUTH_URL: z.url().default('http://localhost:3000'),
-  WEB_ORIGIN: z.url().default('http://localhost:3000'),
-  TRUSTED_ORIGINS: z
-    .string()
-    .default('http://localhost:3000')
-    .transform((value, ctx) => {
-      const origins: string[] = [];
-      const entries = value
-        .split(',')
-        .map((entry) => entry.trim())
-        .filter((entry) => entry.length > 0);
-      for (const entry of entries) {
-        if (/[*?]/.test(entry)) {
-          ctx.addIssue({
-            code: 'custom',
-            input: entry,
-            message: `Invalid entry "${entry}": wildcards are not supported; list each origin, such as https://pr-12.app.example.com`,
-          });
-          continue;
+const EnvSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+    API_HOST: z.string().min(1).default('0.0.0.0'),
+    DATABASE_URL: z
+      .string('Missing: set it to your Postgres connection URL')
+      .min(1, 'Missing: set it to your Postgres connection URL'),
+    BETTER_AUTH_SECRET: z
+      .string('Missing: set it to a random string of at least 32 characters')
+      .min(32, 'Too short: use a random string of at least 32 characters'),
+    // No defaults here: production must set these three (see requireProductionOrigins); other
+    // environments fall back to LOCAL_WEB_ORIGIN in toAppEnvConfig.
+    BETTER_AUTH_URL: optionalNonEmptyString.pipe(z.url().optional()),
+    WEB_ORIGIN: optionalNonEmptyString.pipe(z.url().optional()),
+    TRUSTED_ORIGINS: z
+      .string()
+      .optional()
+      .transform((value, ctx) => {
+        if (value === undefined) {
+          return undefined;
         }
-        const origin = toHttpOrigin(entry);
-        if (origin === null) {
-          ctx.addIssue({
-            code: 'custom',
-            input: entry,
-            message: `Invalid entry "${entry}": use a comma-separated list of http(s) origins, such as https://app.example.com`,
-          });
-          continue;
+        const origins: string[] = [];
+        let invalid = false;
+        const entries = value
+          .split(',')
+          .map((entry) => entry.trim())
+          .filter((entry) => entry.length > 0);
+        for (const entry of entries) {
+          if (/[*?]/.test(entry)) {
+            ctx.addIssue({
+              code: 'custom',
+              input: entry,
+              message: `Invalid entry "${entry}": wildcards are not supported; list each origin, such as https://pr-12.app.example.com`,
+            });
+            invalid = true;
+            continue;
+          }
+          const origin = toHttpOrigin(entry);
+          if (origin === null) {
+            ctx.addIssue({
+              code: 'custom',
+              input: entry,
+              message: `Invalid entry "${entry}": use a comma-separated list of http(s) origins, such as https://app.example.com`,
+            });
+            invalid = true;
+            continue;
+          }
+          if (!origins.includes(origin)) {
+            origins.push(origin);
+          }
         }
-        if (!origins.includes(origin)) {
-          origins.push(origin);
-        }
+        // null: already reported, and parsing fails, so requireProductionOrigins adds nothing.
+        return invalid ? null : origins;
+      }),
+    SMTP_HOST: z.string().min(1).default('127.0.0.1'),
+    SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(12025),
+    SMTP_SECURE: booleanFlagSchema.transform((value) => value ?? false),
+    SMTP_USER: optionalNonEmptyString,
+    SMTP_PASS: optionalNonEmptyString,
+    EMAIL_FROM: z.string().min(1).default('Alias <no-reply@alias.local>'),
+    GOOGLE_CLIENT_ID: optionalNonEmptyString,
+    GOOGLE_CLIENT_SECRET: optionalNonEmptyString,
+    AUTH_RATE_LIMIT_ENABLED: booleanFlagSchema,
+    LOG_LEVEL: z
+      .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
+      .default('info'),
+  })
+  // `when` runs this even when another variable failed, so the report lists every problem at once.
+  .superRefine(requireProductionOrigins, { when: () => true });
+
+/** Where the web app runs locally; the default for the three origin variables outside production. */
+export const LOCAL_WEB_ORIGIN = 'http://localhost:3000';
+
+/**
+ * In production, `WEB_ORIGIN`, `BETTER_AUTH_URL` and `TRUSTED_ORIGINS` must be set explicitly and
+ * use https: a localhost default there starts the API, then fails every sign-in and state-changing
+ * request with 403, which is hard to diagnose on a first deploy.
+ */
+function requireProductionOrigins(
+  data: {
+    NODE_ENV?: unknown;
+    BETTER_AUTH_URL?: unknown;
+    WEB_ORIGIN?: unknown;
+    TRUSTED_ORIGINS?: unknown;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (data.NODE_ENV !== 'production') {
+    return;
+  }
+  for (const key of ['WEB_ORIGIN', 'BETTER_AUTH_URL'] as const) {
+    const value = data[key];
+    if (value === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [key],
+        message: 'Missing: required in production; set it to an https URL',
+      });
+    } else if (typeof value === 'string' && isHttpOnlyUrl(value)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [key],
+        message: `Not https: "${value}"; production requires an https URL`,
+      });
+    }
+  }
+  const trusted = data.TRUSTED_ORIGINS;
+  if (trusted === null) {
+    return; // An invalid entry was already reported.
+  }
+  if (trusted === undefined || (Array.isArray(trusted) && trusted.length === 0)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['TRUSTED_ORIGINS'],
+      message: 'Missing: required in production; list every deployed web origin (https)',
+    });
+  } else if (Array.isArray(trusted)) {
+    for (const origin of trusted) {
+      if (typeof origin === 'string' && isHttpOnlyUrl(origin)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['TRUSTED_ORIGINS'],
+          message: `Not https: "${origin}"; production requires https origins`,
+        });
       }
-      return origins;
-    }),
-  SMTP_HOST: z.string().min(1).default('127.0.0.1'),
-  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(12025),
-  SMTP_SECURE: booleanFlagSchema.transform((value) => value ?? false),
-  SMTP_USER: optionalNonEmptyString,
-  SMTP_PASS: optionalNonEmptyString,
-  EMAIL_FROM: z.string().min(1).default('Alias <no-reply@alias.local>'),
-  GOOGLE_CLIENT_ID: optionalNonEmptyString,
-  GOOGLE_CLIENT_SECRET: optionalNonEmptyString,
-  AUTH_RATE_LIMIT_ENABLED: booleanFlagSchema,
-  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
-});
+    }
+  }
+}
+
+/**
+ * True for a parseable URL that is not https. An unparseable value is false: Zod has already
+ * reported it as invalid, so it is not reported twice.
+ */
+function isHttpOnlyUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol !== 'https:';
+  } catch {
+    return false;
+  }
+}
 
 export interface AppEnvConfig {
   nodeEnv: 'development' | 'test' | 'production';
@@ -121,7 +206,10 @@ export interface AppEnvConfig {
   betterAuthSecret: string;
   betterAuthUrl: string;
   webOrigin: string;
-  /** Normalised `scheme://host[:port]` origins, without duplicates; never empty. */
+  /**
+   * Normalised `scheme://host[:port]` origins, without duplicates; never empty. Always includes
+   * `webOrigin`.
+   */
   trustedOrigins: string[];
   smtpHost: string;
   smtpPort: number;
@@ -187,9 +275,13 @@ export function loadEnv(overrides?: Partial<NodeJS.ProcessEnv>): AppEnvConfig {
 }
 
 function toAppEnvConfig(parsed: z.output<typeof EnvSchema>): AppEnvConfig {
-  const webOrigin = new URL(parsed.WEB_ORIGIN).origin;
-  const trustedOrigins =
-    parsed.TRUSTED_ORIGINS.length > 0 ? [...parsed.TRUSTED_ORIGINS] : [webOrigin];
+  // Production cannot reach the fallbacks: requireProductionOrigins rejects missing values.
+  const webOrigin = new URL(parsed.WEB_ORIGIN ?? LOCAL_WEB_ORIGIN).origin;
+  // The web app's own origin is trusted by definition.
+  const trustedOrigins = [...(parsed.TRUSTED_ORIGINS ?? [LOCAL_WEB_ORIGIN])];
+  if (!trustedOrigins.includes(webOrigin)) {
+    trustedOrigins.push(webOrigin);
+  }
 
   return {
     nodeEnv: parsed.NODE_ENV,
@@ -197,7 +289,7 @@ function toAppEnvConfig(parsed: z.output<typeof EnvSchema>): AppEnvConfig {
     apiHost: parsed.API_HOST,
     databaseUrl: parsed.DATABASE_URL,
     betterAuthSecret: parsed.BETTER_AUTH_SECRET,
-    betterAuthUrl: parsed.BETTER_AUTH_URL,
+    betterAuthUrl: parsed.BETTER_AUTH_URL ?? LOCAL_WEB_ORIGIN,
     webOrigin,
     trustedOrigins,
     smtpHost: parsed.SMTP_HOST,

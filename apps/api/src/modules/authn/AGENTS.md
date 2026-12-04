@@ -78,8 +78,9 @@ The policy rests on these assumptions. Each one breaks it silently if forgotten:
 - **Server-side web code that sends a state-changing request with the user's cookie must send a
   trusted `Origin`.** Otherwise rule 5 rejects it. Today `apps/web/src/lib/server-api.ts` sends
   only `GET`s; this applies to any future server action or route handler.
-- **Every deployed web origin must be listed in `TRUSTED_ORIGINS`, Vercel preview URLs
-  included.** Otherwise every `POST` on that deployment gets 403. `.env.example` says so too.
+- **Every other deployed web origin must be listed in `TRUSTED_ORIGINS`, Vercel preview URLs
+  included.** `WEB_ORIGIN` is added automatically; any other origin that is not listed gets 403
+  on every `POST`. `.env.example` says so too.
 
 Forwarding `sec-fetch-*` through the proxy is safe: pages cannot set these headers, and a
 non-browser client that sets them carries no victim's cookies.
@@ -93,10 +94,96 @@ shows "Check your email" and offers "Send again" (30 s cooldown) through Better 
 In development Nodemailer uses short timeouts (`DEVELOPMENT_SMTP_TIMEOUTS`: 5 s connect, 5 s
 greeting, 10 s socket).
 
-**Configuration** (from `shared/env.ts`): email verification is required to sign in; Google sign-in is on only when both Google client
-variables are set; rate limiting (100 requests per 60 s, stored in `rate_limit`) is on when
-`AUTH_RATE_LIMIT_ENABLED` is true; cookies are `httpOnly`, `sameSite=lax`, and `secure` in
-production.
+**Configuration** (from `shared/env.ts`): email verification is required to sign in; Google
+sign-in is on only when both Google client variables are set; cookies are `httpOnly`,
+`sameSite=lax`, and `secure` in production. `advanced.disableOriginCheck` and
+`advanced.disableCSRFCheck` are set to `false` explicitly (Better Auth's defaults), so a change of
+default cannot turn them off. Options are checked against the installed `better-auth` 1.7.26.
+
+In production, `WEB_ORIGIN`, `BETTER_AUTH_URL` and `TRUSTED_ORIGINS` must be set and https, or
+`loadEnv` stops startup and names each variable; development and test default them to
+`http://localhost:3000`. `WEB_ORIGIN` is always added to `trustedOrigins`. The guard depends on
+`NODE_ENV=production` actually being set on the deploy: our schema defaults `NODE_ENV` to
+`development`, so a deploy without it skips every production check (and serves non-secure
+cookies).
+
+**Account linking** (`account` in `better-auth.ts`):
+
+- Signing in with Google links to an existing local account only when the emails match
+  (`allowDifferentEmails: false`) **and** Google reports the email verified (`email_verified`)
+  **and** the local email is verified (`requireLocalEmailVerified: true`). Otherwise the callback
+  redirects with `?error=account_not_linked` and nothing is linked. So neither an unverified
+  local account (an attacker who pre-registers a victim's email) nor an unverified Google account
+  (an attacker who registers Google with a victim's address) can take over the other side.
+- **`google` is deliberately not in `trustedProviders`.** In Better Auth 1.7.26
+  (`oauth2/link-account.mjs`, implicit linking), a trusted provider skips the provider's own
+  `email_verified` check. Google always sends that flag, so trusting it adds nothing for real
+  users and only lets the unverified-Google takeover through. `trustedProviders` is for providers
+  that never send a verified flag. Decided on #10.
+  `requireLocalEmailVerified` is deprecated in 1.7.26: the next minor removes the option and makes
+  the check permanent.
+- The last sign-in method cannot be unlinked (`allowUnlinkingAll: false`): `/unlink-account`
+  answers 400 `FAILED_TO_UNLINK_LAST_ACCOUNT`.
+- OAuth access and refresh tokens are encrypted in `account` (`encryptOAuthTokens`, key derived
+  from `BETTER_AUTH_SECRET`). Rotating the secret makes stored tokens unreadable. The ID token is
+  **not** encrypted: Better Auth 1.7.26 writes `id_token` as is (`oauth2/link-account.mjs`),
+  although its option docs say otherwise. See "Not covered yet".
+
+**Rate limits.** On when `AUTH_RATE_LIMIT_ENABLED` is true (default: on in production only; tests
+use the container's `rateLimitEnabled` override). Stored in the `rate_limit` table, one bucket
+per client IP and path. Rules live in `AUTH_RATE_LIMIT_RULES` (`better-auth.ts`); keep this table
+in step:
+
+| Path (under `/api/auth`) | Window | Max |
+| --- | --- | --- |
+| `/sign-in/*` | 60 s | 10 |
+| `/sign-up/*` | 60 s | 5 |
+| `/request-password-reset` | 60 s | 3 |
+| `/reset-password` | 60 s | 5 |
+| `/send-verification-email` | 60 s | 3 |
+| `/two-factor/*` | 60 s | 10 |
+| `/change-password*`, `/change-email*` (Better Auth built-in) | 10 s | 3 |
+| `/forget-password*` (Better Auth built-in) | 60 s | 3 |
+| anything else | 60 s | 100 |
+
+Our rules replace Better Auth's built-in rule for the same path; the two built-in rows above
+still apply because we do not override them. Over the limit → 429.
+
+**How the client IP is resolved** (Better Auth 1.7.26: `getIP` and `getIPFromHeader` in
+`@better-auth/core/dist/utils/ip.mjs`, `resolveRateLimitConfig` in
+`better-auth/dist/api/rate-limiter/index.mjs`). "Per IP" does not hold by itself in production:
+
+- We set no `advanced.ipAddress` options, so only `x-forwarded-for` is read, and it is trusted only
+  when it holds **exactly one IP**. A chain (`client, proxy`) resolves to no IP, because its
+  leftmost entry can be spoofed. With `trustedProxies` set, the chain is walked from the right,
+  skipping trusted hops.
+- When no IP resolves, Better Auth falls back to `127.0.0.1` only when its own reading of
+  `process.env.NODE_ENV` (taken once at import, not our parsed config) is `development` or
+  `test`. Otherwise, production included, **every caller shares one bucket per path** (key
+  `no-trusted-ip`) and a warning is logged once. An unset `NODE_ENV` therefore gets the shared
+  bucket, although our schema treats it as development. At 10 sign-ins per
+  minute, one script could then block sign-in for everyone.
+- If the API is reachable directly and trusts a client-sent single IP, a client can rotate the
+  header to get a fresh bucket each time.
+
+What reaches the API through Vercel → the web proxy → Railway must be checked on a real deploy
+before `trustedProxies` is set; that is a blocker for the first production deploy. Do not guess
+proxy ranges here.
+
+**Two-factor lockout.** `twoFactor({ accountLockout })`: 10 failed verifications in a row, across
+challenges and factors, lock the account's 2FA for 15 minutes (`two_factor.failed_verification_count`
+and `locked_until`). While locked, even a correct code answers 429 `ACCOUNT_TEMPORARILY_LOCKED`.
+A success resets the count. Separately, each sign-in challenge allows 5 TOTP codes before it must
+be restarted (Better Auth's own rule).
+
+**Not covered yet:**
+
+- Password sign-in has no per-account lockout, only the per-IP limits above, so guessing spread
+  over many IPs never hits a limit. Planned together with the auth audit events (#12).
+- Auth events (sign-in, reset, link, lockout) write no `audit_logs` rows yet (#12).
+- The Google ID token (email, name, picture, `sub`) is stored in plain text in
+  `account.id_token`. A `databaseHooks.account` hook could drop it before it is written; not done
+  here.
 
 **Permissions.** None. Every signed-in user passes `requireAuth`.
 
