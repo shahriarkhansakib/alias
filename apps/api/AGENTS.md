@@ -110,8 +110,9 @@ adapters. `createContainer(env, overrides?)` returns a typed `AppContainer`:
   `createContainer`.
 - The container imports modules only through their `index.ts` barrels; `pnpm lint:arch` enforces
   this for all of `src/` outside `modules/`. Exceptions: `db/schema.ts` (the aggregator), and
-  `db/*-schema.ts` table files, which may import a module's `infrastructure/schema.ts` for a
-  foreign key and nothing else.
+  the shared table files listed in `DB_TABLE_FILES` in `eslint-arch.mjs` (today
+  `db/audit-log-schema.ts`), which may import a module's `infrastructure/schema.ts` for a foreign
+  key and nothing else. A new shared table file must be added to that list.
 - A new module exports factories for its infrastructure and use cases plus its router factory;
   call the factories in `createContainer`, add the result to `AppContainer`, and mount the router
   in `createApiApp`.

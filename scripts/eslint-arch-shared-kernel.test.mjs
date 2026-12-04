@@ -81,14 +81,32 @@ describe('eslint-arch shared kernel and db table files', () => {
     });
 
     it.each([
-      '../modules/authn/infrastructure/user-lookup-repository.js',
-      '../modules/authn/domain/types.js',
-    ])('rejects db/audit-log-schema.ts importing %s', async (specifier) => {
+      ['../modules/authn/infrastructure/user-lookup-repository.js', /may only import a module/],
+      ['../modules/authn/domain/types.js', /may only import a module/],
+      ['../modules/authn/index.js', /may only import a module/],
+      ['./schema.js', /import cycle/],
+      ['./client.js', /import cycle/],
+    ])('rejects db/audit-log-schema.ts importing %s', async (specifier, expected) => {
       const messages = await restrictedImports(
         'apps/api/src/db/audit-log-schema.ts',
         `import * as forbidden from '${specifier}';\n`,
       );
-      expect(messages.length).toBeGreaterThanOrEqual(1);
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatch(expected);
+    });
+
+    it('keeps other db files, such as db/reset-schema.ts, under the barrel-only rule', async () => {
+      const allowed = await restrictedImports(
+        'apps/api/src/db/reset-schema.ts',
+        "import { createDatabase } from './client.js';\n",
+      );
+      const rejected = await restrictedImports(
+        'apps/api/src/db/reset-schema.ts',
+        "import { user } from '../modules/authn/infrastructure/schema.js';\n",
+      );
+      expect(allowed).toEqual([]);
+      expect(rejected).toHaveLength(1);
+      expect(rejected[0]).toMatch(/only through its index\.ts barrel/);
     });
   });
 });

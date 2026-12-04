@@ -93,8 +93,9 @@ API modules have up to four layers: `domain/` (pure logic) ← `application/` (u
   `MODULES` in `eslint-arch.mjs`; add new modules there.
 - Code in `apps/api/src` outside `modules/` (the composition root, `app.ts`, `server.ts`,
   `scripts/`, tests in `src/test/`) imports a module only through its `index.ts`. Exceptions:
-  `src/db/schema.ts`, which re-exports every module's tables for drizzle-kit, and `src/db/*-schema.ts`
-  table files, which may import a module's `infrastructure/schema.ts` (for foreign keys).
+  `src/db/schema.ts`, which re-exports every module's tables for drizzle-kit, and the shared table
+  files in `DB_TABLE_FILES` (`src/db/audit-log-schema.ts`), which may import a module's
+  `infrastructure/schema.ts` (for foreign keys).
 - The shared kernel (`apps/api/src/shared/audit.ts`, `shared/unit-of-work.ts`) follows the
   `application/` bans above and imports no module at all.
 - `authn` never imports any other module.

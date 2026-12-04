@@ -31,8 +31,9 @@ use cases from those ports; the composition root calls it (`container.platformAd
 | `createBootstrapSuperAdminUseCase` | Makes the first `super_admin` under a Postgres advisory lock. Idempotent for the same user; rejects a second `super_admin`. |
 
 **Rejection auditing.** `shared/audit.ts` (`AuditRejectedError`, `runWithRejectionAudit`; see
-"Transactions and audit" in `apps/api/AGENTS.md`): a use case throws `AuditRejectedError` inside the transaction; after the
-rollback, the rejection audit row is written outside it, so failed attempts are still recorded.
+"Transactions and audit" in `apps/api/AGENTS.md`): a use case throws `AuditRejectedError` inside
+the transaction; after the rollback, the rejection audit row is written outside it, so failed
+attempts are still recorded.
 
 **Endpoints** (`http/routes.ts`; all need `requireAuth` and a platform permission, checked by
 `authz`'s `assertPlatformAccess`):

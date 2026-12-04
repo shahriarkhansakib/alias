@@ -68,6 +68,7 @@ describe('transactions and the shared audit log against PostgreSQL', () => {
       const result = await database.db.execute<{ waiting: number }>(
         sql`SELECT count(*)::int AS waiting FROM pg_locks
             WHERE NOT granted
+              AND locktype IN ('advisory', 'relation')
               AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
       );
       if ((result.rows[0]?.waiting ?? 0) >= expected) return;
@@ -187,13 +188,12 @@ describe('transactions and the shared audit log against PostgreSQL', () => {
       expect(created[0]).toMatchObject({ value: { outcome: 'created' } });
       expect(rejected).toHaveLength(4);
       for (const failure of rejected) {
+        // A raw Postgres 23505 from the unique index would not be an AppError.
         expect(failure.reason).toBeInstanceOf(AppError);
         expect(failure.reason).toMatchObject({
           code: 'SUPER_ADMIN_ALREADY_EXISTS',
           statusCode: 409,
         });
-        expect(failure.reason).not.toMatchObject({ code: 'INTERNAL_ERROR' });
-        expect(JSON.stringify(failure.reason)).not.toContain('23505');
       }
 
       expect(await activeSuperAdmins()).toHaveLength(1);

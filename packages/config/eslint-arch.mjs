@@ -111,19 +111,26 @@ const outsideModulesForbiddenPatterns = [
 ];
 
 /**
- * src/db/ table files outside the aggregator (db/audit-log-schema.ts) may import a module's
- * infrastructure/schema.ts for foreign keys, and nothing else from a module.
+ * Shared tables owned by no module, defined in src/db/. Listed by name, not by glob, so that
+ * scripts such as db/reset-schema.ts stay under the barrel-only rule. Add new table files here.
+ */
+export const DB_TABLE_FILES = ['apps/api/src/db/audit-log-schema.ts'];
+
+/**
+ * DB_TABLE_FILES may import a module's infrastructure/schema.ts for foreign keys, and nothing
+ * else from a module.
  */
 const dbTableForbiddenPatterns = [
   {
-    regex: `(?:^|/)modules/${MODULE_NAMES}/(?:domain|application|http)(?:/|$)`,
+    // Allow-only: any module path except <module>/infrastructure/schema(.js|.ts), barrel included.
+    regex: `(?:^|/)modules/${MODULE_NAMES}(?:$|/(?!infrastructure/schema(?:\\.js|\\.ts)?$))`,
     message:
       'src/db/ table files may only import a module infrastructure/schema.ts for SQL FK DDL.',
   },
   {
-    regex: `(?:^|/)modules/${MODULE_NAMES}/infrastructure/(?!schema(?:\\.js|\\.ts)?$)`,
-    message:
-      'src/db/ table files may only import a module infrastructure/schema.ts for SQL FK DDL.',
+    // db/schema.ts re-exports the table files and db/client.ts imports db/schema.ts: a cycle.
+    regex: '^\\./(?:client|schema)(?:\\.js|\\.ts)?$',
+    message: 'src/db/ table files cannot import db/client.ts or db/schema.ts (import cycle).',
   },
 ];
 
@@ -246,7 +253,7 @@ export default [
       // The Drizzle schema aggregator re-exports every module's tables for drizzle-kit.
       'apps/api/src/db/schema.ts',
       // Shared table files: their own rule below.
-      'apps/api/src/db/*-schema.ts',
+      ...DB_TABLE_FILES,
       // The shared kernel: its own, stricter rule below.
       'apps/api/src/shared/audit.ts',
       'apps/api/src/shared/unit-of-work.ts',
@@ -256,7 +263,7 @@ export default [
     },
   },
   {
-    files: ['apps/api/src/db/*-schema.ts'],
+    files: DB_TABLE_FILES,
     rules: {
       'no-restricted-imports': ['error', { patterns: dbTableForbiddenPatterns }],
     },
