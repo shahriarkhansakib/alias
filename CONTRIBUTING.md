@@ -64,6 +64,9 @@ The PR template's checklist is the definition of done:
 
 ## Working with AI agents
 
+We use AI coding agents. Whoever opens a PR is responsible for every line in it, and agent-written
+code meets the same review bar as hand-written code.
+
 Agent instructions live in `AGENTS.md` and `.agents/`; see `docs/agents/README.md` for how each tool
 finds them. Run `pnpm agents:sync` after editing them.
 
@@ -75,8 +78,11 @@ finds them. Run `pnpm agents:sync` after editing them.
   Antigravity or other tools, go through `.agents/skills/task/review-checklist.md` by hand.
 - **Guardrails.** In Claude Code, `.claude/settings.json` denies the forbidden commands (merge,
   ready, approve, force-push, rebase, `reset --hard`, pushing to `main`, deleting remote branches,
-  `--no-verify`, reading `.env` files), and the `scripts/agent-guard.mjs` hook catches variants the
-  deny rules miss (reordered flags, `&&` chains, `bash -c`, `$(...)`, `gh api .../merge`).
+  discarding local work with `git switch --discard-changes`/`-f` or `git branch -D`/`-f`/`-M`/`-C`,
+  `--no-verify`, reading `.env`
+  files), and the `scripts/agent-guard.mjs` hook catches variants the deny rules miss (reordered
+  flags, `&&` chains, `bash -c`, `$(...)`, `gh api .../merge`). Agent commits and PRs carry no AI
+  attribution (`attribution` in the same file).
 
 These guardrails are a **best-effort speed bump, not a security boundary**: a git alias, a script,
 or a command written another way can get around them. **The real enforcement is the GitHub

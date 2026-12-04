@@ -59,6 +59,49 @@ describe('happy paths', () => {
     });
   });
 
+  describe('branch commands (#6)', () => {
+    it.each([
+      'git switch feat/1-x',
+      'git switch -c feat/2-y',
+      'git switch -C feat/2-y origin/main',
+      'git switch --force-create feat/2-y',
+      'git switch -',
+      'git branch -d merged-branch',
+      'git branch --delete merged-branch',
+      'git branch --show-current',
+      'git branch -u origin/feat/1-x',
+      'git branch -m old-name new-name',
+      'git branch --format="%(refname:short)" --merged main',
+      // values built at run time are fine where git reads them as option values or after --
+      'git switch -c "feat/$n-x"',
+      'git switch -c "$NAME" origin/main',
+      'git branch -u "origin/$b"',
+      'git branch --contains "$(git rev-parse HEAD)"',
+      'git branch -d -- "$b"',
+      // option values that only look like forbidden flags
+      'git switch -cf x',
+      'git switch -c -f',
+      'git branch -uD x',
+      'git branch --sort -committerdate',
+      'git branch -- -D',
+    ])('allows %s', (command) => {
+      expect(bash(command)).toEqual({ allowed: true });
+    });
+
+    it.each([
+      ['git switch --discard-changes main', 'throws away'],
+      ['git switch -f main', 'throws away'],
+      ['git branch -D feat/1-x', 'delete or overwrite'],
+      ['git branch -f feat/1-x origin/feat/1-x', 'delete or overwrite'],
+      ['git branch -M new-name', 'delete or overwrite'],
+      ['git branch -C main copy', 'delete or overwrite'],
+    ])('blocks %s', (command, why) => {
+      const result = bash(command);
+      expect(result.allowed).toBe(false);
+      expect(result.reason).toContain(why);
+    });
+  });
+
   it('runHook allows a normal command with exit code 0', () => {
     expect(runHook(payload('git commit -m x'), { currentBranch: () => 'feat/1-x' })).toEqual({
       exitCode: 0,
@@ -207,6 +250,32 @@ describe('edge cases', () => {
     expect(pwsh(command).allowed).toBe(false);
   });
 
+  it.each([
+    'git switch main --force',
+    'git switch main -f',
+    'git switch --discard main',
+    'git switch -fc feat/3-z',
+    'git branch feat/1-x -D',
+    'git branch -Df feat/1-x',
+    'git branch -df feat/1-x',
+    'git branch --delete --force feat/1-x',
+    'git branch --forc feat/1-x HEAD',
+    'git branch -u origin/x -D feat/1-x',
+    'git switch --orphan x -f',
+    'git -C apps/api branch -D feat/1-x',
+    'git status && git branch -D feat/1-x',
+    'bash -c "git switch -f main"',
+  ])('blocks the destructive branch command %s', (command) => {
+    expect(bash(command).allowed).toBe(false);
+  });
+
+  it.each(['git branch -D feat/1-x', 'git switch --discard-changes main; git status'])(
+    'blocks the destructive branch command in PowerShell: %s',
+    (command) => {
+      expect(pwsh(command).allowed).toBe(false);
+    },
+  );
+
   it('blocks a bare push or a push of HEAD when the branch cannot be read', () => {
     expect(bash('git push', null).allowed).toBe(false);
     expect(bash('git push origin HEAD', null).allowed).toBe(false);
@@ -297,6 +366,14 @@ describe('error cases', () => {
     let command = 'git status';
     expect(bash(command)).toEqual({ allowed: true });
     for (let level = 0; level < 7; level++) command = `bash -c ${quote(command)}`;
+    expect(bash(command).allowed).toBe(false);
+  });
+
+  it.each([
+    'git branch $(echo -D) feat/1-x',
+    'git switch $FLAG main',
+    'git branch "$OPT" feat/1-x',
+  ])('fails closed on a branch command built at run time: %s', (command) => {
     expect(bash(command).allowed).toBe(false);
   });
 
