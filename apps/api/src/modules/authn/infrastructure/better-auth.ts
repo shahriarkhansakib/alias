@@ -20,6 +20,20 @@ export interface BetterAuthConfig {
   rateLimitEnabled: boolean;
 }
 
+/**
+ * Per-endpoint rate limits (paths under `/api/auth`). Each one replaces Better Auth's built-in
+ * rule for that path; every other path keeps the global 100 per 60 s. Listed in the authn
+ * `AGENTS.md`; keep the two in step.
+ */
+export const AUTH_RATE_LIMIT_RULES = {
+  '/sign-in/*': { window: 60, max: 10 },
+  '/sign-up/*': { window: 60, max: 5 },
+  '/request-password-reset': { window: 60, max: 3 },
+  '/reset-password': { window: 60, max: 5 },
+  '/send-verification-email': { window: 60, max: 3 },
+  '/two-factor/*': { window: 60, max: 10 },
+} as const satisfies Record<string, { window: number; max: number }>;
+
 export function createBetterAuth(config: BetterAuthConfig) {
   const isProduction = config.nodeEnv === 'production';
 
@@ -60,7 +74,9 @@ export function createBetterAuth(config: BetterAuthConfig) {
           void promise;
         },
       },
+      // Both are Better Auth's defaults; set explicitly so a change of default cannot turn them off.
       disableOriginCheck: false,
+      disableCSRFCheck: false,
       useSecureCookies: isProduction,
       defaultCookieAttributes: {
         httpOnly: true,
@@ -72,6 +88,19 @@ export function createBetterAuth(config: BetterAuthConfig) {
     session: {
       cookieCache: {
         enabled: false,
+      },
+    },
+    account: {
+      // Access, refresh and ID tokens are encrypted at rest (key derived from the secret).
+      encryptOAuthTokens: true,
+      accountLinking: {
+        enabled: true,
+        trustedProviders: ['google'],
+        allowDifferentEmails: false,
+        // Deprecated in 1.7.26: the next minor removes the option and makes the gate permanent.
+        requireLocalEmailVerified: true,
+        // The last sign-in method can never be unlinked.
+        allowUnlinkingAll: false,
       },
     },
     emailAndPassword: {
@@ -114,10 +143,16 @@ export function createBetterAuth(config: BetterAuthConfig) {
       modelName: 'rateLimit',
       window: 60,
       max: 100,
+      customRules: AUTH_RATE_LIMIT_RULES,
     },
     plugins: [
       twoFactor({
         issuer: 'Alias',
+        accountLockout: {
+          enabled: true,
+          maxFailedAttempts: 10,
+          durationSeconds: 900,
+        },
       }),
     ],
   });
