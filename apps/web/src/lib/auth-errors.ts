@@ -16,6 +16,7 @@ export const RATE_LIMIT_MESSAGE = 'Too many attempts. Please try again shortly.'
 
 const AUTH_ERROR_MESSAGES: Record<string, string> = {
   INVALID_EMAIL_OR_PASSWORD: 'The email address or password is incorrect.',
+  INVALID_PASSWORD: 'The password is incorrect.',
   EMAIL_NOT_VERIFIED: 'Your email address is not verified yet.',
   INVALID_TOKEN: 'This link is invalid or has expired. Please request a new one.',
   PASSWORD_TOO_SHORT: 'The password must be at least 8 characters.',
@@ -59,7 +60,10 @@ export function isEmailNotVerified(error: AuthClientError | null | undefined): b
   return error?.code === 'EMAIL_NOT_VERIFIED';
 }
 
-/** Codes Better Auth 1.7.26 puts in `?error=` after a Google sign-in fails. */
+/**
+ * Codes Better Auth 1.7.26 puts in `?error=` on `/login`: from the sign-in's `errorCallbackURL`,
+ * and from `onAPIError.errorURL` (set in the API) for callback and state failures.
+ */
 const OAUTH_ERROR_MESSAGES: Record<string, string> = {
   access_denied: 'Google sign-in was cancelled.',
   account_not_linked:
@@ -71,6 +75,7 @@ const OAUTH_ERROR_MESSAGES: Record<string, string> = {
   unable_to_link_account: 'We could not link this Google account. Please try again.',
   signup_disabled: 'New accounts cannot be created with Google right now.',
   state_not_found: 'Your Google sign-in took too long. Please try again.',
+  state_mismatch: 'Your Google sign-in took too long. Please try again.',
   invalid_callback_request: 'Google sign-in could not be completed. Please try again.',
 };
 
@@ -88,5 +93,5 @@ export function formatOAuthError(errorCode: string | null | undefined): string |
 export function formatVerificationLinkError(errorCode: string): string {
   return errorCode === 'TOKEN_EXPIRED'
     ? 'This verification link has expired. Send yourself a new one below.'
-    : 'This verification link is invalid or has already been used. Send yourself a new one below.';
+    : 'This verification link is invalid or has been changed. Send yourself a new one below.';
 }

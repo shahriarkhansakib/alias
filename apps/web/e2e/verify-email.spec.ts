@@ -21,6 +21,17 @@ test.describe('Email verification and sign-in errors', () => {
   });
 
   test.describe('edge cases', () => {
+    test('/verify-email without an error or a session says the email is verified', async ({
+      page,
+    }) => {
+      await page.goto('/verify-email');
+      await expect(page.getByRole('main').getByRole('status')).toHaveText(
+        'Your email address is verified. Sign in to continue.',
+      );
+      await page.getByRole('main').getByRole('link', { name: 'Sign in', exact: true }).click();
+      await expect(page).toHaveURL(/\/login$/);
+    });
+
     test('/verify-email resend has a cooldown', async ({ page }) => {
       const email = uniqueEmail('verify-resend');
       await registerAccount(page, email, PASSWORD);
@@ -78,7 +89,7 @@ test.describe('Email verification and sign-in errors', () => {
 
       await expect(page).toHaveURL(/\/verify-email\?error=INVALID_TOKEN$/);
       await expect(page.getByRole('main').getByRole('alert')).toHaveText(
-        'This verification link is invalid or has already been used. Send yourself a new one below.',
+        'This verification link is invalid or has been changed. Send yourself a new one below.',
       );
       await expect(
         page.getByRole('button', { name: 'Send a new verification link' }),
@@ -101,6 +112,17 @@ test.describe('Email verification and sign-in errors', () => {
       await page.goto('/login?error=access_denied');
       await expect(page.getByRole('main').getByRole('alert')).toHaveText(
         'Google sign-in was cancelled.',
+      );
+    });
+
+    test('a Google callback without state lands on login with a plain message', async ({
+      page,
+    }) => {
+      await page.goto('/api/auth/callback/google?code=some-code');
+
+      await expect(page).toHaveURL(/\/login\?error=state_not_found$/);
+      await expect(page.getByRole('main').getByRole('alert')).toHaveText(
+        'Your Google sign-in took too long. Please try again.',
       );
     });
 

@@ -1,19 +1,7 @@
 import { expect, type Page, test } from '@playwright/test';
+import { countMessagesTo } from './helpers/mailpit';
 
 const PASSWORD = 'ResendPassword123!';
-
-function getMailpitUrl(): string {
-  return (process.env.MAILPIT_API_URL ?? 'http://127.0.0.1:18025').replace(/\/+$/, '');
-}
-
-/** Number of messages Mailpit holds for this recipient. */
-async function countMessagesTo(email: string): Promise<number> {
-  const response = await fetch(
-    `${getMailpitUrl()}/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`,
-  );
-  const payload = (await response.json()) as { messages_count: number };
-  return payload.messages_count;
-}
 
 /** Registers a new user with the page clock installed, so the resend cooldown can be skipped. */
 async function register(page: Page, email: string): Promise<void> {

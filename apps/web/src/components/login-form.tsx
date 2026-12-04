@@ -246,18 +246,9 @@ export function LoginForm({ oauthError = null, passwordWasReset = false }: Login
             </div>
 
             <div className="field">
-              <div className="row row-between">
-                <label className="label" htmlFor="login-password">
-                  Password
-                </label>
-                <Link
-                  href="/forgot-password"
-                  className="small"
-                  style={{ textDecoration: 'underline' }}
-                >
-                  Forgot password?
-                </Link>
-              </div>
+              <label className="label" htmlFor="login-password">
+                Password
+              </label>
               <PasswordInput
                 id="login-password"
                 name="password"
@@ -266,6 +257,14 @@ export function LoginForm({ oauthError = null, passwordWasReset = false }: Login
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
               />
+              {/* After the input, so Tab goes from email straight to password. */}
+              <Link
+                href="/forgot-password"
+                className="small"
+                style={{ textDecoration: 'underline' }}
+              >
+                Forgot password?
+              </Link>
             </div>
 
             <button type="submit" className="btn btn-primary" disabled={isPending}>

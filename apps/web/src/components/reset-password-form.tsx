@@ -21,6 +21,10 @@ function InvalidLink() {
       <div className="banner banner-error" role="alert">
         This password reset link is invalid or has expired. Please request a new one.
       </div>
+      <p className="muted small">
+        Reloaded this page? The link in your email still works until it is used or expires: open it
+        from the email again.
+      </p>
       <Link href="/forgot-password" className="btn btn-primary">
         Request a new reset link
       </Link>

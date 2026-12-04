@@ -1,6 +1,16 @@
 import { expect, type Page, test } from '@playwright/test';
-import { createVerifiedAccount, rateLimit, submitLogin, uniqueEmail } from './helpers/accounts';
-import { countMessagesTo, waitForPasswordResetLink } from './helpers/mailpit';
+import {
+  createVerifiedAccount,
+  rateLimit,
+  registerAccount,
+  submitLogin,
+  uniqueEmail,
+} from './helpers/accounts';
+import {
+  countMessagesTo,
+  waitForPasswordResetLink,
+  waitForVerificationLink,
+} from './helpers/mailpit';
 
 const OLD_PASSWORD = 'OldPassword123!';
 const NEW_PASSWORD = 'NewPassword456!';
@@ -48,6 +58,16 @@ test.describe('Password reset', () => {
   });
 
   test.describe('edge cases', () => {
+    test('a signed-in user is sent from /forgot-password to their area', async ({ page }) => {
+      const email = uniqueEmail('reset-signed-in');
+      await registerAccount(page, email, OLD_PASSWORD);
+      await page.goto(await waitForVerificationLink(email));
+      await expect(page).toHaveURL(/\/dashboard$/);
+
+      await page.goto('/forgot-password');
+      await expect(page).toHaveURL(/\/dashboard$/);
+    });
+
     test('login links to "Forgot password?"', async ({ page }) => {
       await page.goto('/login');
       await page.getByRole('link', { name: 'Forgot password?' }).click();
