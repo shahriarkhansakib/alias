@@ -17,7 +17,8 @@ talks to the web app's own address and login cookies stay first-party.
 **What the proxy sends** (`lib/proxy-headers.ts`, `buildUpstreamHeaders`; #20, ADR 0002):
 
 - Only the headers in `ALLOWED_FORWARD_HEADERS`. Not `x-forwarded-for`, and never a caller's
-  `x-alias-*` headers.
+  `x-alias-*` headers. `x-request-id` passes, but the API only logs it as `clientRequestId`;
+  the `x-request-id` on every response is the API's own id (#24).
 - With `API_PROXY_SECRET` set: `x-alias-proxy-secret` and `x-alias-client-ip`, the visitor's IP
   from `x-real-ip`, else a single-value `x-forwarded-for`. The API believes the IP only with the
   right secret and rate-limits each visitor on it.

@@ -9,6 +9,7 @@ import { createApiApp } from './app.js';
 import { type AppContainer, createContainer } from './composition/container.js';
 import { HEALTH_PING_TIMEOUT_MS } from './health.js';
 import { type AppEnvConfig, parseEnv } from './shared/env.js';
+import { isUuidV7 } from './shared/id.js';
 
 /** Nothing listens on port 1, so a real ping fails (refused, or the 2 s timer wins). */
 const SECRET_PASSWORD = 'health-test-secret-pw';
@@ -134,7 +135,7 @@ describe('GET /health', () => {
       expect(vi.getTimerCount()).toBe(0);
     });
 
-    it('echoes the x-request-id header on a 503 and logs that requestId', async () => {
+    it("sets the server's x-request-id on a 503, not the caller's, and logs that requestId", async () => {
       const { app, warnings } = harness(async () => {
         throw new Error('ping failed');
       });
@@ -144,8 +145,9 @@ describe('GET /health', () => {
       });
 
       expect(res.status).toBe(503);
-      expect(res.headers.get('x-request-id')).toBe('health-503-req-1');
-      expect(warnings()[0]).toMatchObject({ requestId: 'health-503-req-1' });
+      const requestId = res.headers.get('x-request-id');
+      expect(requestId && isUuidV7(requestId)).toBe(true);
+      expect(warnings()[0]).toMatchObject({ requestId });
     });
 
     it('shares one ping between requests that arrive while it runs, and starts a new one after', async () => {

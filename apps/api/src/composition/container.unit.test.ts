@@ -5,6 +5,7 @@ import * as authnBarrel from '../modules/authn/index.js';
 import * as authzBarrel from '../modules/authz/index.js';
 import type { AuditLogPort } from '../shared/audit.js';
 import { type AppEnvConfig, parseEnv } from '../shared/env.js';
+import { isUuidV7 } from '../shared/id.js';
 import type { MailerPort } from '../shared/ports.js';
 import { type AppContainer, createContainer } from './container.js';
 
@@ -144,7 +145,9 @@ describe('createContainer', () => {
       });
 
       expect(res.status).toBe(503);
-      expect(res.headers.get('x-request-id')).toBe('health-check-req-1');
+      // The server's own id, never the caller's (#24).
+      const requestId = res.headers.get('x-request-id');
+      expect(requestId && isUuidV7(requestId)).toBe(true);
       const body = HealthUnavailableResponseSchema.parse(await res.json());
       expect(body).toMatchObject({
         status: 'unavailable',

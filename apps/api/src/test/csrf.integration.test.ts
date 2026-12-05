@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApiApp } from '../app.js';
 import { type AppContainer, createContainer } from '../composition/container.js';
 import { loadEnv } from '../shared/env.js';
+import { isUuidV7 } from '../shared/id.js';
 import type { MailerPort } from '../shared/ports.js';
 
 const TRUSTED_ORIGIN = 'http://localhost:3000';
@@ -97,13 +98,14 @@ describe('CSRF protection on /api/v1/* through createApiApp', () => {
       await expectCsrfRejection(response);
     });
 
-    it('keeps the requestId the client sent in the rejection', async () => {
+    it("carries the server's requestId in the rejection, not the one the client sent", async () => {
       const response = await postAdmins({
         cookie: FAKE_SESSION_COOKIE,
         'x-request-id': 'csrf-test-request-0001',
       });
       await expectCsrfRejection(response);
-      expect(response.headers.get('x-request-id')).toBe('csrf-test-request-0001');
+      const requestId = response.headers.get('x-request-id');
+      expect(requestId && isUuidV7(requestId)).toBe(true);
     });
   });
 });

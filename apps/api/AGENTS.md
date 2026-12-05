@@ -82,8 +82,10 @@ src/
     audit.ts             AuditLogEntry, AuditLogPort, AuditRejectedError, runWithRejectionAudit
                          (shared kernel; see "Transactions and audit")
     email/               nodemailer MailerPort adapter
-    http/                createOpenAPIApp(), the Hono AppEnv type, and request-log.ts
-                         (requestLogFields / redactSensitivePath for the request log line)
+    http/                createOpenAPIApp(), the Hono AppEnv type, request-log.ts
+                         (requestLogFields / redactSensitivePath for the request log line) and
+                         request-id.ts (parseClientRequestId: the caller's x-request-id, logged
+                         only)
   test/                  integration tests (*.integration.test.ts) and their helpers;
                          database.ts: openTestDatabase(env), a raw Drizzle handle for tests
 ```
@@ -243,6 +245,15 @@ app and Drizzle Studio (`pnpm db:studio`, which reads `drizzle.config.ts`). See 
   `LOG_LEVEL` sets the level. `app.ts` logs every request once on completion with its
   `requestId`, method, path, status and duration. Pass personal data only in fields covered by
   `REDACT_PATHS`, and never log it at `info` or above.
+- **Request ids are always the server's** (#24). `app.ts` sets `requestId` to `generateId()` on
+  every request; that one id goes into `c.get('requestId')`, the `x-request-id` response header,
+  every error envelope, every log line and `audit_logs.request_id`. A caller's own
+  `x-request-id` that passes `parseClientRequestId` (`shared/http/request-id.ts`: 8–64 of
+  `[A-Za-z0-9_-]`) is logged as `clientRequestId` on the request line **only**, to correlate
+  with the caller's logs; an invalid one is dropped and never logged. It is deliberately kept
+  out of the Hono context, so no route or use case can pass it on. **Behaviour change:** before
+  #24 a valid incoming id was echoed back; now the response always carries the server's id, so
+  callers (monitors, scripts, apps) and support should quote that one.
 - **Never log a path or query that carries a credential.** The request line goes through
   `requestLogFields` (`shared/http/request-log.ts`), whose `redactSensitivePath` replaces the
   token in Better Auth's reset link (`/api/auth/reset-password/<token>`) with `[redacted]`. When a
