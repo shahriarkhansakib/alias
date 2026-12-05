@@ -1,5 +1,6 @@
 /**
- * Turns database errors into one readable line for CLI scripts and startup logs.
+ * Turns database errors into one readable line for CLI scripts, startup logs and the `/health`
+ * warn log.
  *
  * Connection failures from `pg` arrive as an AggregateError with an empty message (one inner
  * error per address tried, e.g. ::1 and 127.0.0.1), sometimes wrapped by Drizzle in `cause`.

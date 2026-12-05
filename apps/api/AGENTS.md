@@ -194,7 +194,13 @@ checks and uptime monitors read it. It pings PostgreSQL (`SELECT 1`) and answers
 - **Bounded.** The ping races a 2 s timer (an internal constant, no env var), so `/health` answers
   even when the host drops packets. A ping that fails later is still handled.
 - **Logged at `warn`** with `requestId`, `code` and `reason` (`describeDatabaseError` with
-  `{ hint: false }`): host, port and database name only, never the connection string or password.
+  `{ hint: false }`): host, port and database name, or the driver's error message; never the
+  connection string or password.
+- **One ping at a time.** Requests that arrive while a ping runs share it; each still gets its own
+  2 s answer. A ping that outlives its answer holds a pool slot until the 5 s connect timeout, so
+  without sharing, a monitor polling every second on a black-holed host would hold about half the
+  pool with pings alone. A shared ping that lands on a warm socket can still hang as described
+  below; it then holds one slot, not one per request.
 - **Pool connection timeout.** `db/client.ts` sets `connectionTimeoutMillis` to 5 s
   (`DATABASE_CONNECTION_TIMEOUT_MS`). In `pg-pool` it bounds two waits: opening a new connection,
   and waiting for a free slot when all 10 clients are busy. So a saturated pool now fails a request

@@ -67,9 +67,22 @@ async function pingWithin(ping: () => Promise<void>, timeoutMs: number): Promise
  * `unavailable` body. A failure is logged at `warn` and never reaches `onError`.
  */
 export function registerHealthRoute(app: OpenAPIHono<AppEnv>, deps: HealthDependencies): void {
+  // One ping at a time, shared by every request that arrives while it runs. A ping that outlives
+  // its 2 s answer holds a pool slot until the 5 s connect timeout; without sharing, a monitor
+  // polling every second on a black-holed host would tie up about half the pool with pings alone.
+  let inFlight: Promise<void> | undefined;
+  const sharedPing = (): Promise<void> => {
+    inFlight ??= Promise.resolve()
+      .then(deps.ping)
+      .finally(() => {
+        inFlight = undefined;
+      });
+    return inFlight;
+  };
+
   app.openapi(healthRoute, async (c) => {
     try {
-      await pingWithin(deps.ping, HEALTH_PING_TIMEOUT_MS);
+      await pingWithin(sharedPing, HEALTH_PING_TIMEOUT_MS);
     } catch (error) {
       deps.logger.warn(
         {

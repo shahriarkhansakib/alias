@@ -95,12 +95,6 @@ describe('describeDatabaseError', () => {
       }
     });
 
-    it('databaseErrorCode finds the code in a wrapped AggregateError, and is undefined without one', () => {
-      expect(databaseErrorCode(new Error('wrapped', { cause: refused() }))).toBe('ECONNREFUSED');
-      expect(databaseErrorCode(new Error('no code'))).toBeUndefined();
-      expect(databaseErrorCode('plain string')).toBeUndefined();
-    });
-
     it('survives a cause cycle', () => {
       const a: Error & { cause?: unknown } = new Error('outer');
       a.cause = a;
@@ -138,6 +132,28 @@ describe('describeDatabaseError', () => {
     it('describes values that are not errors', () => {
       expect(describeDatabaseError('plain string failure')).toBe('plain string failure');
       expect(describeDatabaseError(new AggregateError([], ''))).toBe('AggregateError');
+    });
+  });
+});
+
+describe('databaseErrorCode', () => {
+  describe('happy paths', () => {
+    it('returns the code of a pg error', () => {
+      expect(databaseErrorCode(pgError('28P01', 'password authentication failed'))).toBe('28P01');
+    });
+  });
+
+  describe('edge cases', () => {
+    it('finds the code inside an AggregateError wrapped in a cause', () => {
+      expect(databaseErrorCode(new Error('wrapped', { cause: refused() }))).toBe('ECONNREFUSED');
+    });
+  });
+
+  describe('error cases', () => {
+    it('is undefined for errors and values without a code', () => {
+      expect(databaseErrorCode(new Error('no code'))).toBeUndefined();
+      expect(databaseErrorCode('plain string')).toBeUndefined();
+      expect(databaseErrorCode(null)).toBeUndefined();
     });
   });
 });
