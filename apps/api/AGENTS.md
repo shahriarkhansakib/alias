@@ -70,7 +70,8 @@ src/
     env.ts               loadEnv(): validated environment config; read env vars through it.
                          parseEnv() / formatEnvError() for the readable error report.
                          TRUSTED_ORIGINS is validated and normalised to origins here; production
-                         requires https WEB_ORIGIN, BETTER_AUTH_URL and TRUSTED_ORIGINS
+                         requires https WEB_ORIGIN, BETTER_AUTH_URL and TRUSTED_ORIGINS, and
+                         API_PROXY_SECRET (the web proxy's shared secret, see authn AGENTS.md)
     errors.ts            AppError and its subclasses: ValidationError, UnauthorizedError,
                          ForbiddenError, NotFoundError, ConflictError, RateLimitError, InternalError
     id.ts                generateId(): UUIDv7 primary keys
@@ -229,8 +230,9 @@ app and Drizzle Studio (`pnpm db:studio`, which reads `drizzle.config.ts`). See 
   missing or invalid it prints one line per problem (`z.prettifyError`) and a hint to copy
   `.env.example`, then exits with code 1, without a stack trace. With `NODE_ENV=production`,
   `WEB_ORIGIN`, `BETTER_AUTH_URL` and `TRUSTED_ORIGINS` must be set and https (no localhost
-  default); this applies to everything that calls `loadEnv`, `pnpm bootstrap:admin` included, so
-  a production bootstrap without them stops and names the variable. Add new variables to the schema,
+  default), and `API_PROXY_SECRET` must be set (at least 32 characters); this applies to
+  everything that calls `loadEnv`, `pnpm bootstrap:admin` included, so a production bootstrap
+  without them stops and names the variable. Add new variables to the schema,
   to `.env.example`, and to `globalPassThroughEnv` in `turbo.json` (Turborepo strips variables it
   does not know about).
 - **Logging.** Server code uses the injected `Logger` (pino), not `console.*`; the one-shot CLI
