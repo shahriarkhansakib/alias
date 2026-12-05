@@ -584,7 +584,8 @@ describe('Authn, Authz, Bootstrap & Platform Admin PostgreSQL 18 Integration', (
       headers: {
         'content-type': 'application/json',
         origin: TRUSTED_ORIGIN,
-        'x-forwarded-for': '203.0.113.42',
+        // Railway's edge sets x-real-ip; the API ignores x-forwarded-for (#20).
+        'x-real-ip': '203.0.113.42',
       },
       body: JSON.stringify({ email: 'nobody@example.com', password: 'WrongPassword123!' }),
     });

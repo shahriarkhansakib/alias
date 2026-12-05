@@ -23,10 +23,12 @@
     "GOOGLE_CLIENT_ID",
     "GOOGLE_CLIENT_SECRET",
     "AUTH_RATE_LIMIT_ENABLED",
+    "API_PROXY_SECRET",
     "LOG_LEVEL",
     "PORT",
     "E2E_WEB_PORT",
-    "E2E_API_INTERNAL_URL"
+    "E2E_API_INTERNAL_URL",
+    "E2E_API_PROXY_SECRET"
   ],
   "tasks": {
     "build": {

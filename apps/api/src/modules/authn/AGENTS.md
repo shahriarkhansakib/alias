@@ -170,26 +170,43 @@ in step:
 Our rules replace Better Auth's built-in rule for the same path; the two built-in rows above
 still apply because we do not override them. Over the limit → 429.
 
-**How the client IP is resolved** (Better Auth 1.7.26: `getIP` and `getIPFromHeader` in
-`@better-auth/core/dist/utils/ip.mjs`, `resolveRateLimitConfig` in
-`better-auth/dist/api/rate-limiter/index.mjs`). "Per IP" does not hold by itself in production:
+**How the client IP is resolved** (#20, [ADR 0002](../../../../../docs/adr/0002-client-ip-proxy-secret.md)).
+Better Auth 1.7.26 (`getIP` in `@better-auth/core/dist/utils/ip.mjs`) reads only the headers in
+`advanced.ipAddress.ipAddressHeaders` and accepts a value only when it is **exactly one valid IP**.
+With none it falls back to `127.0.0.1` when its own `process.env.NODE_ENV` (read at import, not our
+parsed config) is `development` or `test`. Otherwise, production included, **every caller shares
+one bucket per path** (`no-trusted-ip`). So we never let it read a header a caller controls:
 
-- We set no `advanced.ipAddress` options, so only `x-forwarded-for` is read, and it is trusted only
-  when it holds **exactly one IP**. A chain (`client, proxy`) resolves to no IP, because its
-  leftmost entry can be spoofed. With `trustedProxies` set, the chain is walked from the right,
-  skipping trusted hops.
-- When no IP resolves, Better Auth falls back to `127.0.0.1` only when its own reading of
-  `process.env.NODE_ENV` (taken once at import, not our parsed config) is `development` or
-  `test`. Otherwise, production included, **every caller shares one bucket per path** (key
-  `no-trusted-ip`) and a warning is logged once. An unset `NODE_ENV` therefore gets the shared
-  bucket, although our schema treats it as development. At 10 sign-ins per
-  minute, one script could then block sign-in for everyone.
-- If the API is reachable directly and trusts a client-sent single IP, a client can rotate the
-  header to get a fresh bucket each time.
+- `better-auth.ts` sets `ipAddressHeaders: ['x-alias-client-ip']`.
+- `handleAuthRequest` first runs `createClientIpGuard` (`infrastructure/client-ip.ts`), which
+  resolves one IP, strips `x-alias-proxy-secret`, `x-alias-client-ip`, `x-real-ip` and
+  `x-forwarded-for` from the request, and sets `x-alias-client-ip` to the resolved IP (or leaves
+  it unset). `x-alias-proxy-secret` is compared with `API_PROXY_SECRET` in constant time
+  (`timingSafeEqual` on SHA-256 digests).
 
-What reaches the API through Vercel → the web proxy → Railway must be checked on a real deploy
-before `trustedProxies` is set; that is a blocker for the first production deploy. Do not guess
-proxy ranges here.
+| `x-alias-proxy-secret` | Resolved IP | Log |
+| --- | --- | --- |
+| matches | `x-alias-client-ip`, or **none** if missing or invalid. Never `x-real-ip`: for the proxy that is Vercel's egress | `warn` when none (throttled) |
+| absent (a direct caller) | `x-real-ip`, set by Railway's edge; `x-alias-client-ip` ignored | none |
+| wrong (or any value when no secret is configured) | `x-real-ip`; `x-alias-client-ip` ignored | `warn` "does not match API_PROXY_SECRET" (throttled) |
+
+- **A wrong secret falls back to `x-real-ip`, not to "no IP"** on purpose: "no IP" is the one
+  shared production bucket, which any caller could then fill by sending a junk secret.
+- Valid IPs are what Zod's `ipv4()` / `ipv6()` accept, the same check as Better Auth's
+  `isValidIP`: no lists, ports, CIDR ranges or IPv6 zone ids.
+- Better Auth groups **IPv6 by /64** (`ipv6Subnet` default): two addresses in one /64 share a
+  bucket.
+- Every auth request logs `{ requestId, source: proxy | real-ip | none, clientIp }` at `debug`
+  (an IP is personal data: never at `info` or above). Both warnings are throttled to one per
+  minute per process (`CLIENT_IP_WARN_INTERVAL_MS`) and never carry the secret, the sent value or
+  an IP.
+- `API_PROXY_SECRET` is required in production (`shared/env.ts`) and optional elsewhere. Without
+  it locally, the web proxy sends no `x-alias-*` headers and Better Auth uses `127.0.0.1`. The
+  web side is described in `apps/web/AGENTS.md`.
+- **Assumptions, to verify on the first deploy and after any platform change:** Vercel overwrites
+  `x-real-ip` with the visitor's IP; Railway's edge overwrites `x-real-ip` on every request and
+  passes `x-alias-*` through untouched. A CDN in front (Cloudflare) would break the first; revisit
+  then. Rotation order for the secret is in ADR 0002.
 
 **Two-factor lockout.** `twoFactor({ accountLockout: TWO_FACTOR_LOCKOUT })`: 10 failed verifications
 in a row, across challenges and factors, lock the account's 2FA for 15 minutes
@@ -275,6 +292,10 @@ the shared `AuditLogPort`. Every row has `targetType: 'user'` and the request's 
 
 **Not covered yet:**
 
+- **Personal data at rest, for the pending data-retention ADR.** Better Auth stores
+  `session.ip_address` with the same `getIP`, so since #20 it holds the visitor's real IP in
+  production (it was `null` before). Together with the Google ID token below and the emails in
+  `platform-admin`'s audit rows, it needs a retention rule.
 - Password sign-in has no per-account lockout, only the per-IP limits above, so guessing spread
   over many IPs never hits a limit. Planned in #23.
 - The Google ID token (email, name, picture, `sub`) is stored in plain text in

@@ -14,6 +14,22 @@ One app, one URL, three experiences chosen by role after login:
 `src/app/api/[...path]` forwards `/api/*` to the API (`API_INTERNAL_URL`), so the browser only ever
 talks to the web app's own address and login cookies stay first-party.
 
+**What the proxy sends** (`lib/proxy-headers.ts`, `buildUpstreamHeaders`; #20, ADR 0002):
+
+- Only the headers in `ALLOWED_FORWARD_HEADERS`. Not `x-forwarded-for`, and never a caller's
+  `x-alias-*` headers.
+- With `API_PROXY_SECRET` set: `x-alias-proxy-secret` and `x-alias-client-ip`, the visitor's IP
+  from `x-real-ip`, else a single-value `x-forwarded-for`. The API believes the IP only with the
+  right secret and rate-limits each visitor on it.
+- These two headers are trustworthy only because **Vercel overwrites them** with the visitor's
+  IP. Hosting the web app elsewhere (or behind another CDN) means revisiting this.
+- Production without a usable secret (missing or under 32 characters): every `/api/*` request
+  answers 500 `PROXY_MISCONFIGURED` and one `console.error` names the variable. A request with no
+  usable visitor IP is still forwarded, without `x-alias-client-ip`, and logged once.
+- Development without the secret: no `x-alias-*` headers; the API falls back to `127.0.0.1`.
+- **`API_PROXY_SECRET` is server-only.** Never give it a `NEXT_PUBLIC_` prefix, and never read it
+  outside server code (route handlers, `lib/` used only by them).
+
 ## Authentication pages
 
 All flows are Better Auth's, called through `lib/auth-client.ts`.
@@ -51,6 +67,11 @@ All flows are Better Auth's, called through `lib/auth-client.ts`.
   does this through `ownMessage`.
 
 ## Tests
+
+Unit tests for pure server-side helpers sit next to the code as `*.unit.test.ts` and run with
+`pnpm --filter @alias/web test:unit` (Vitest; also part of `pnpm test:unit` and CI). Playwright
+gives both servers a random `API_PROXY_SECRET` per run (`playwright.config.ts`), because the web
+server runs in production mode.
 
 End-to-end tests live in `e2e/` and run with `pnpm --filter @alias/web test:e2e` (Playwright). Cover
 each role's main path: sign in, land in the right area, sign out. Find messages with

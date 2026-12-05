@@ -14,6 +14,7 @@ import {
   createAuthAuditRecorder,
   currentAuthRequestState,
 } from './auth-audit.js';
+import { CLIENT_IP_HEADER } from './client-ip.js';
 import { authnSchema, twoFactor as twoFactorTable } from './schema.js';
 
 export interface BetterAuthConfig {
@@ -142,6 +143,11 @@ export function createBetterAuth(config: BetterAuthConfig) {
       // Both are Better Auth's defaults; set explicitly so a change of default cannot turn them off.
       disableOriginCheck: false,
       disableCSRFCheck: false,
+      // Only the header `createClientIpGuard` rewrites on every request, holding exactly one IP
+      // or nothing. Never `x-forwarded-for`, which a caller can choose.
+      ipAddress: {
+        ipAddressHeaders: [CLIENT_IP_HEADER],
+      },
       useSecureCookies: isProduction,
       defaultCookieAttributes: {
         httpOnly: true,
