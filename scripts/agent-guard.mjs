@@ -15,15 +15,16 @@
  *   git switch --discard-changes / -f / --force, git branch -D / -f / --force / -M / -C
  *   git checkout, git checkout-index, git read-tree, git update-ref (every form)
  *   git restore without --staged or with --worktree / -W, git clean other than a dry run (-n)
- *   git stash drop / clear, git reflog expire / delete, git prune, git gc --prune
+ *   git stash drop / clear, git reflog other than show / list / exists, git prune, git gc --prune
  *   git config / git -c for core.hooksPath, alias.*, pull.rebase, push settings and the
  *   gc.pruneExpire / gc.reflogExpire settings
  *   gh pr merge, gh pr ready, gh pr review --approve
  *   gh api .../merge, .../merges, .../ready_for_review, approving reviews, graphql mutations
  *
  * Fail closed: a git or gh command that cannot be checked (unparseable, or whose options or
- * refspecs are built at run time) is blocked, and so is a shell that reads its script from
- * stdin, `eval`, `bash -c` or `iex` with a run-time payload, or `xargs` feeding git or gh.
+ * refspecs are built at run time, or that has a global git option it does not know) is blocked,
+ * and so is a shell that reads its script from stdin, `eval`, `bash -c` or `iex` with a run-time
+ * payload, or `xargs` feeding git or gh.
  * Fail open: a malformed hook payload is allowed, with a warning on stderr.
  *
  * It is a best-effort speed bump, not a security boundary (a git alias set up earlier, a script
@@ -631,6 +632,39 @@ function analyzePwsh(args, name, ctx) {
   return mentionsGitOrGh(ctx.top) ? `${name} reading commands from stdin ${RUNTIME}` : null;
 }
 
+/** git's global options that take the next word as their value (besides -C and -c). */
+const GIT_VALUED_OPTIONS = new Set([
+  '--git-dir',
+  '--work-tree',
+  '--namespace',
+  '--attr-source',
+  '--shallow-file',
+]);
+/** git's global options that take no value. Any other option without `=` fails closed. */
+const GIT_FLAG_OPTIONS = new Set([
+  '-p',
+  '-P',
+  '-v',
+  '-h',
+  '--paginate',
+  '--no-pager',
+  '--bare',
+  '--no-replace-objects',
+  '--no-lazy-fetch',
+  '--no-optional-locks',
+  '--no-advice',
+  '--literal-pathspecs',
+  '--glob-pathspecs',
+  '--noglob-pathspecs',
+  '--icase-pathspecs',
+  '--exec-path',
+  '--html-path',
+  '--man-path',
+  '--info-path',
+  '--version',
+  '--help',
+]);
+
 function analyzeGit(args, ctx) {
   let i = 0;
   let dir = null;
@@ -645,10 +679,13 @@ function analyzeGit(args, ctx) {
       const reason = configKeyReason(setting.split('=')[0]);
       if (reason) return reason;
       i += t.includes('=') ? 1 : 2;
-    } else if (['--git-dir', '--work-tree', '--namespace'].includes(t)) {
+    } else if (GIT_VALUED_OPTIONS.has(t)) {
       i += 2;
-    } else {
+    } else if (t.includes('=') || GIT_FLAG_OPTIONS.has(t)) {
       i++;
+    } else {
+      // An unknown option could take the next word as its value, hiding the real subcommand.
+      return `git option ${t} is not known to agent-guard, so this command cannot be checked`;
     }
   }
   const sub = args[i];
@@ -798,7 +835,7 @@ function analyzeRestore(rest) {
   let worktree = false;
   for (let k = 0; k < rest.length; k++) {
     const t = rest[k].text;
-    if (t === '--') break;
+    if (t === '--' || t === '--end-of-options') break;
     if (runtimeOption(rest[k])) return `this git restore ${RUNTIME}`;
     if (t.startsWith('--')) {
       const name = t.split('=')[0];
@@ -825,7 +862,7 @@ function analyzeClean(rest) {
   let dryRun = false;
   for (let k = 0; k < rest.length; k++) {
     const t = rest[k].text;
-    if (t === '--') break;
+    if (t === '--' || t === '--end-of-options') break;
     if (runtimeOption(rest[k])) return `this git clean ${RUNTIME}`;
     if (t.startsWith('--')) {
       const name = t.split('=')[0];
@@ -851,18 +888,26 @@ function analyzeClean(rest) {
 function analyzeStash(rest) {
   const first = rest[0];
   if (!first) return null;
-  if (first.dynamic) return `this git stash ${RUNTIME}`;
+  if (runtimeOption(first)) return `this git stash ${RUNTIME}`;
   return first.text === 'drop' || first.text === 'clear' ? STASH : null;
 }
 
-/** `git reflog`: `expire` and `delete` are blocked; show, list and exists are fine. */
+/**
+ * `git reflog`: only `show`, `list` and `exists` are allowed, or a ref (which means show).
+ * Any other word that looks like a subcommand is blocked, so a subcommand added by a later git
+ * (as `drop` was in 2.51) is not let through.
+ */
 function analyzeReflog(rest) {
   for (const w of rest) {
-    if (w.text === '--') return null;
+    if (w.text === '--' || w.text === '--end-of-options') return null;
     if (runtimeOption(w)) return `this git reflog ${RUNTIME}`;
     if (w.text.startsWith('-')) continue;
-    return w.text === 'expire' || w.text === 'delete'
-      ? `\`git reflog ${w.text}\` is forbidden: ${UNRECOVERABLE}`
+    if (['show', 'list', 'exists'].includes(w.text)) return null;
+    if (['expire', 'delete', 'drop'].includes(w.text)) {
+      return `\`git reflog ${w.text}\` is forbidden: ${UNRECOVERABLE}`;
+    }
+    return /^[a-z][a-z-]*$/.test(w.text)
+      ? `\`git reflog ${w.text}\` is not known to agent-guard; use \`git reflog show <ref>\``
       : null;
   }
   return null;
@@ -871,7 +916,7 @@ function analyzeReflog(rest) {
 /** `git gc`: allowed with its default expiry, blocked with `--prune` in any form. */
 function analyzeGc(rest) {
   for (const w of rest) {
-    if (w.text === '--') break;
+    if (w.text === '--' || w.text === '--end-of-options') break;
     if (runtimeOption(w)) return `this git gc ${RUNTIME}`;
     if (abbrev(w.text.split('=')[0], '--prune', 3)) {
       return `\`git gc --prune\` is forbidden: ${UNRECOVERABLE}`;

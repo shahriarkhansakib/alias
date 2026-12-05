@@ -157,8 +157,9 @@ Never discard uncommitted or unreachable work:
 - no `git restore` except `git restore --staged` (without `--worktree` / `-W`);
 - no `git clean` except a dry run (`-n`), and never with `-f`;
 - no `git stash drop` / `clear`;
-- no `git reflog expire` / `delete`, `git prune` or `git gc --prune` (nor the `gc.pruneExpire` /
-  `gc.reflogExpire` settings): the reflog is how lost commits are recovered.
+- no `git reflog` other than `show` / `list` / `exists` (so no `expire`, `delete` or `drop`), no
+  `git prune` and no `git gc --prune` (nor the `gc.pruneExpire` / `gc.reflogExpire` settings):
+  the reflog is how lost commits are recovered.
 
 Use `git switch` to change branches, `git restore --staged` to unstage, and `git stash push` to
 set work aside.

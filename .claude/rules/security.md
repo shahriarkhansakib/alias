@@ -19,6 +19,7 @@
 - Never discard uncommitted or unreachable work: no `git switch --discard-changes` / `-f`,
   `git branch -D` / `-f` / `-M` / `-C`, `git checkout`, `git checkout-index`, `git read-tree`,
   `git update-ref`, `git restore` without `--staged`, `git clean` other than a dry run (`-n`),
-  `git stash drop` / `clear`, `git reflog expire` / `delete`, `git prune` or `git gc --prune`.
+  `git stash drop` / `clear`, `git reflog` other than `show` / `list` / `exists`, `git prune` or
+  `git gc --prune`.
   Use `git switch`, `git restore --staged` and `git stash push` instead.
 - Never weaken authentication, authorization, rate limiting or 2FA to make a test pass.

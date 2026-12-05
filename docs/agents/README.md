@@ -83,7 +83,10 @@ isolation for shell commands) with the unsandboxed retry turned off.
   hook also blocks `git branch -M` / `-C`, and what prefix rules cannot express: `git restore`
   without `--staged` (a deny rule for plain `git restore <path>` would also deny
   `git restore --staged`), `-f` inside a `git clean` cluster (`-xdf`), `git clean` without a dry
-  run, and `git -c` / `git config` for `gc.pruneExpire` / `gc.reflogExpire`. PowerShell rules match without regard to case, so
+  run, `git reflog` subcommands other than `show` / `list` / `exists` (such as `drop`, new in
+  git 2.51), and `git -c` / `git config` for `gc.pruneExpire` / `gc.reflogExpire`. A global git
+  option it does not know (`git --attr-source HEAD checkout .` hides the subcommand behind the
+  option's value) makes it fail closed. PowerShell rules match without regard to case, so
   `PowerShell(git branch -D*)` also denies the safe `git branch -d` from the PowerShell tool
   (checked live); use the Bash tool for it, where rules are case-sensitive.
   For `git commit`, the deny rules match `--no-verify` / `-n` only right after `commit`: a
@@ -120,7 +123,10 @@ linear history, no force push, no deletion, no bypass).
 The hook blocks the discarding git commands we know of. Git has many plumbing commands that write
 refs or the working tree (#16 found `update-ref`, `checkout-index` and `read-tree`), so a denylist
 will keep finding new ones; an allowlist of git subcommands for agents is the stronger design if
-this list keeps growing.
+this list keeps growing. Known discarding commands not blocked yet: `git rm -f` (deletes files
+with uncommitted changes), `git repack -a -d` / `-A -d --unpack-unreachable=now` (drops
+unreachable objects like `git prune`), and `git stash export --to-ref` (can overwrite a ref; the
+ref's reflog can recover it).
 
 ## What each tool reads
 

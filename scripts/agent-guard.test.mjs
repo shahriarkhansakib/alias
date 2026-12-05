@@ -134,6 +134,7 @@ describe('happy paths', () => {
       ['git read-tree -u --reset HEAD', 'every form'],
       ['git reflog expire --expire=now --all', 'recover lost commits'],
       ['git reflog delete HEAD@{1}', 'recover lost commits'],
+      ['git reflog drop --all', 'recover lost commits'],
       ['git prune', 'recover lost commits'],
       ['git gc --prune=now', 'recover lost commits'],
     ])('blocks %s', (command, why) => {
@@ -364,6 +365,18 @@ describe('edge cases', () => {
       "sh -c 'git stash clear'",
       'echo $(git clean -fdx)',
       'git stash drop stash@{0}',
+      // after --end-of-options, -S and -n are pathspecs, not the flags that make it safe
+      'git restore --end-of-options -S x',
+      'git -c clean.requireForce=false clean --end-of-options -n',
+      // a global option whose value would otherwise be read as the subcommand
+      'git --attr-source HEAD checkout .',
+      'git --attr-source HEAD clean -fdx',
+      'git --shallow-file x stash drop',
+      'git --some-future-option x status',
+      // reflog subcommands other than show / list / exists, including ones git adds later
+      'git reflog write HEAD x y msg',
+      'git reflog some-new-subcommand',
+      'git reflog main', // a lowercase ref looks like a subcommand: write `git reflog show main`
     ])('blocks %s', (command) => {
       expect(bash(command).allowed).toBe(false);
     });
@@ -387,8 +400,17 @@ describe('edge cases', () => {
       'git restore --staged -- "$f"',
       'git clean -e f -n',
       'git clean -nefoo',
-      'git clean -n -- -f',
+      'git clean -n -- -f', // the hook allows it; the `git clean * -f*` deny rule still denies it
+      'git restore --st x',
+      'git clean --dry',
       'git stash -m drop',
+      'git stash --message="$m"',
+      'git reflog HEAD',
+      'git reflog show --all',
+      'git reflog list',
+      'git --no-pager log --oneline -3',
+      'git --attr-source=HEAD status',
+      'git --git-dir .git --work-tree . status',
       'git stash push -m "git stash drop"',
       'git stash show -p stash@{0}',
       'git stash apply',
