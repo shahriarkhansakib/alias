@@ -34,7 +34,7 @@ export function assertSafeLocalReset(
 
 export async function resetLocalDatabase(databaseUrl: string): Promise<void> {
   assertSafeLocalReset(databaseUrl, process.env.NODE_ENV);
-  const database = createDatabase(databaseUrl);
+  const database = createDatabase(databaseUrl, { queryTimeouts: 'none' });
 
   try {
     await database.pool.query('DROP SCHEMA IF EXISTS drizzle CASCADE');

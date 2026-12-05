@@ -1,5 +1,5 @@
 import { createDrizzleAuditLog } from '../db/audit-log-repository.js';
-import { createDatabase } from '../db/client.js';
+import { createDatabase, type DatabaseOptions } from '../db/client.js';
 import { type AuthnInfrastructure, createAuthnInfrastructure } from '../modules/authn/index.js';
 import { type AuthzInfrastructure, createAuthzInfrastructure } from '../modules/authz/index.js';
 import {
@@ -25,6 +25,11 @@ export interface ContainerOverrides {
   rateLimitEnabled?: boolean;
   /** Platform 2FA policy when no settings row exists. Default: on, except in development. */
   defaultRequirePlatformMfa?: boolean;
+  /** Shorter database bounds or a smaller pool, for the timeout tests. Default: production values. */
+  database?: Pick<
+    DatabaseOptions,
+    'statementTimeoutMs' | 'queryTimeoutMs' | 'connectionTimeoutMs' | 'max'
+  >;
 }
 
 type Database = ReturnType<typeof createDatabase>;
@@ -60,7 +65,7 @@ export function createContainer(
   const logger = createLogger(env.logLevel, {
     pretty: env.nodeEnv === 'development' && env.logLevel !== 'silent',
   });
-  const database = createDatabase(env.databaseUrl);
+  const database = createDatabase(env.databaseUrl, { ...overrides.database, logger });
 
   const mailer =
     overrides.mailer ??

@@ -134,7 +134,7 @@ export async function waitForPostgres(
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const database = createDatabase(databaseUrl);
+    const database = createDatabase(databaseUrl, { queryTimeouts: 'none' });
     try {
       await database.ping();
       return;
@@ -155,7 +155,8 @@ export async function withDatabase(
   databaseUrl: string,
   fn: (db: ReturnType<typeof createDatabase>['db']) => Promise<void>,
 ): Promise<void> {
-  const database = createDatabase(databaseUrl);
+  // No query bound: migrations and seeds may run long.
+  const database = createDatabase(databaseUrl, { queryTimeouts: 'none' });
   try {
     await fn(database.db);
   } finally {

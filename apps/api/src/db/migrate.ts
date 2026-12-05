@@ -16,7 +16,8 @@ export async function applyMigrations(db: NodePgDatabase<Record<string, unknown>
 
 /** Applies pending migrations, then the mandatory seed data. */
 export async function runMigrations(databaseUrl: string): Promise<void> {
-  const database = createDatabase(databaseUrl);
+  // No query bound: a migration on a large database may run long. See "Database timeouts".
+  const database = createDatabase(databaseUrl, { queryTimeouts: 'none' });
 
   try {
     await applyMigrations(database.db);
