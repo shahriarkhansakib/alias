@@ -6,9 +6,18 @@ import * as schema from './schema.js';
 
 export type AppDatabase = NodePgDatabase<typeof schema>;
 
+/**
+ * How long the pool waits to open a connection, and how long a request waits for a free pool slot,
+ * before failing. `pg` waits forever by default, so an unreachable host that drops packets would
+ * hang every request. It bounds connecting only, not queries on an open connection (see
+ * `apps/api/AGENTS.md`, "/health").
+ */
+export const DATABASE_CONNECTION_TIMEOUT_MS = 5_000;
+
 export function createDatabase(databaseUrl: string) {
   const pool = new pg.Pool({
     connectionString: databaseUrl,
+    connectionTimeoutMillis: DATABASE_CONNECTION_TIMEOUT_MS,
   });
 
   const db = drizzle(pool, { schema });

@@ -1,5 +1,6 @@
 /**
- * Turns database errors into one readable line for CLI scripts and startup logs.
+ * Turns database errors into one readable line for CLI scripts, startup logs and the `/health`
+ * warn log.
  *
  * Connection failures from `pg` arrive as an AggregateError with an empty message (one inner
  * error per address tried, e.g. ::1 and 127.0.0.1), sometimes wrapped by Drizzle in `cause`.
@@ -53,10 +54,28 @@ function targetFromUrl(databaseUrl: string | undefined): { host: string; databas
   }
 }
 
-export function describeDatabaseError(error: unknown, databaseUrl?: string): string {
+export interface DescribeDatabaseErrorOptions {
+  /**
+   * Add the local-development hint ("Start it with: docker compose up -d --wait") to connection
+   * failures. Default true, for CLI scripts. Server logs pass false: the hint misleads there.
+   */
+  hint?: boolean;
+}
+
+/** The first error code in the error's cause / AggregateError chain, e.g. `ECONNREFUSED`. */
+export function databaseErrorCode(error: unknown): string | undefined {
+  const coded = flatten(error).find((e) => typeof e.code === 'string' && e.code.length > 0);
+  return typeof coded?.code === 'string' ? coded.code : undefined;
+}
+
+export function describeDatabaseError(
+  error: unknown,
+  databaseUrl?: string,
+  options: DescribeDatabaseErrorOptions = {},
+): string {
   const chain = flatten(error);
-  const coded = chain.find((e) => typeof e.code === 'string' && e.code.length > 0);
-  const code = typeof coded?.code === 'string' ? coded.code : undefined;
+  const code = databaseErrorCode(error);
+  const hint = options.hint === false ? '' : ` ${START_POSTGRES_HINT}`;
 
   const tried = [
     ...new Set(
@@ -74,10 +93,10 @@ export function describeDatabaseError(error: unknown, databaseUrl?: string): str
 
   switch (code) {
     case 'ECONNREFUSED':
-      return `Cannot reach Postgres at ${target}${triedNote}: connection refused (ECONNREFUSED). ${START_POSTGRES_HINT}`;
+      return `Cannot reach Postgres at ${target}${triedNote}: connection refused (ECONNREFUSED).${hint}`;
     case 'ETIMEDOUT':
     case 'ECONNRESET':
-      return `Connection to Postgres at ${target}${triedNote} failed (${code}). ${START_POSTGRES_HINT}`;
+      return `Connection to Postgres at ${target}${triedNote} failed (${code}).${hint}`;
     case 'ENOTFOUND':
     case 'EAI_AGAIN':
       return `Cannot resolve the Postgres host in DATABASE_URL (${target}, ${code}). Check the host name in DATABASE_URL.`;

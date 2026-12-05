@@ -9,7 +9,8 @@ Serves the web app, which proxies `/api/*` to it:
 
 - `/api/auth/*`: Better Auth (sign-up, sign-in, verification, password reset, 2FA, Google).
 - `/api/v1/*`: the application API.
-- `/health`, `/api/openapi.json` (OpenAPI 3.1) and `/api/docs` (Scalar API reference).
+- `/health` (see "Health check"), `/api/openapi.json` (OpenAPI 3.1) and `/api/docs` (Scalar API
+  reference).
 
 Owns authentication, authorization and the platform admin control plane today. Planned: intake
 (S1), budget (AG-4), campaigns and publishing (S3).
@@ -21,11 +22,14 @@ src/
   app.ts                 createApiApp(container): middleware (request id, then authn's CSRF
                          middleware on /api/v1/*), auth guards, routers, OpenAPI docs, errors.
                          Constructs nothing else
+  health.ts              registerHealthRoute(app, deps): GET /health, 200 or 503, with the ping
+                         bounded by HEALTH_PING_TIMEOUT_MS (see "Health check")
   server.ts              loadEnv(), createContainer(env), startup ping, HTTP server, shutdown
   composition/
     container.ts         createContainer(env, overrides?): the composition root (see below)
   db/
-    client.ts            pg pool, Drizzle instance and the UnitOfWork implementation
+    client.ts            pg pool (connectionTimeoutMillis = DATABASE_CONNECTION_TIMEOUT_MS, 5 s),
+                         Drizzle instance and the UnitOfWork implementation
     executor.ts          resolveExecutor(db, tx?): the transaction when given, else the database.
                          Every repository uses it. Imports only types (no cycle with schema.ts)
     audit-log-schema.ts  the audit_logs table (shared, owned by no module)
@@ -50,6 +54,8 @@ src/
                          free or held by this Compose project, before db:reset or dev:services
                          changes anything
     connection-error.ts  describeDatabaseError(): one readable line for connection failures
+                         ({ hint: false } drops the docker compose hint for server logs);
+                         databaseErrorCode(): the first code in the error chain
   modules/<module>/
     index.ts             the ONLY public entry point of the module
     domain/              pure business rules; no framework, ORM or I/O imports
@@ -97,7 +103,7 @@ adapters. `createContainer(env, overrides?)` returns a typed `AppContainer`:
 | `close()` | Ends the pool; safe to call more than once |
 
 - Nothing connects on construction: the pool is lazy, so a container builds even when Postgres is
-  down (`/health` then answers 500 `INTERNAL_ERROR`).
+  down (`/health` then answers 503 `unavailable`).
 - `overrides` holds only what tests need: `mailer`, `auditLog`, `rateLimitEnabled` (default
   `AUTH_RATE_LIMIT_ENABLED`) and `defaultRequirePlatformMfa` (default: on, except in development).
 - **No raw `db` on the container** (decided in #8). Lint boundaries are checked only on imports;
@@ -170,6 +176,48 @@ module may take it, `authn` included, without importing another module.
   imports them, so `pnpm lint:arch` holds them to the application-layer bans (no Hono, Drizzle,
   `pg`, Better Auth, nodemailer, pino, Scalar, `src/db`, `shared/http`, `shared/email`) plus no
   module at all.
+
+## Health check
+
+`GET /health` (`src/health.ts`) is the readiness check: Playwright waits on it, and deploy health
+checks and uptime monitors read it. It pings PostgreSQL (`SELECT 1`) and answers:
+
+| Status | Body (`packages/contracts/src/health.ts`) | When |
+| --- | --- | --- |
+| 200 | `{ status: 'ok', service: 'alias-api', database: 'connected', timestamp }` | The ping answered within `HEALTH_PING_TIMEOUT_MS` (2 s) |
+| 503 | `{ status: 'unavailable', service: 'alias-api', database: 'disconnected', timestamp }` | The ping failed or did not answer in time |
+
+- **503, not 500.** 500 means "the server has a bug"; 503 means "temporarily unavailable, retry
+  later". A database outage is the second, and alerting tells them apart. The handler catches the
+  failure itself: it never reaches `onError`, so the body is never the error envelope. The
+  `x-request-id` header is set as on every response.
+- **Bounded.** The ping races a 2 s timer (an internal constant, no env var), so `/health` answers
+  even when the host drops packets. A ping that fails later is still handled.
+- **Logged at `warn`** with `requestId`, `code` and `reason` (`describeDatabaseError` with
+  `{ hint: false }`): host, port and database name, or the driver's error message; never the
+  connection string or password.
+- **One ping at a time.** Requests that arrive while a ping runs share it; each still gets its own
+  2 s answer. A ping that outlives its answer holds a pool slot until the 5 s connect timeout, so
+  without sharing, a monitor polling every second on a black-holed host would hold about half the
+  pool with pings alone. A shared ping that lands on a warm socket can still hang as described
+  below; it then holds one slot, not one per request.
+- **Pool connection timeout.** `db/client.ts` sets `connectionTimeoutMillis` to 5 s
+  (`DATABASE_CONNECTION_TIMEOUT_MS`). In `pg-pool` it bounds two waits: opening a new connection,
+  and waiting for a free slot when all 10 clients are busy. So a saturated pool now fails a request
+  after 5 s instead of queueing it, and that error reaches `onError` as **500 `INTERNAL_ERROR`**
+  (mapping it to 503 is #25). The `src/db/` scripts (`migrate.ts`,
+  `reset-schema.ts`, the seeds) share `createDatabase` and get the same bound; it covers
+  connecting only, so long migrations are unaffected.
+- **What it does not fix: a hang on a warm connection.** `connectionTimeoutMillis` bounds only
+  *getting* a connection. The pool keeps idle clients for 10 s, so under steady traffic most
+  queries reuse an open socket. When the host starts dropping packets, a query on that socket
+  waits until the kernel gives up on TCP retransmission, which is many minutes on Linux. `/health`
+  still answers 503 at 2 s, but requests already holding a client hang and keep their slots; once
+  all 10 are stuck, new requests fail after the 5 s slot wait. The end state is "fast failures
+  after a short pile-up", not "every request fails fast". A query bound (`query_timeout` or
+  `statement_timeout`) is #25.
+- Out of scope for now: separate liveness and readiness endpoints, and the health of SMTP or other
+  dependencies.
 
 ## Running and logging
 

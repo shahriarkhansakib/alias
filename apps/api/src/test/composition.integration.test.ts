@@ -1,4 +1,8 @@
-import { HealthResponseSchema } from '@alias/contracts';
+import {
+  HealthOkResponseSchema,
+  HealthResponseSchema,
+  HealthUnavailableResponseSchema,
+} from '@alias/contracts';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApiApp } from '../app.js';
@@ -50,7 +54,9 @@ describe('composition root against PostgreSQL', () => {
       const res = await api.app.request('/health');
 
       expect(res.status).toBe(200);
-      const body = HealthResponseSchema.parse(await res.json());
+      const json = await res.json();
+      HealthResponseSchema.parse(json);
+      const body = HealthOkResponseSchema.parse(json);
       expect(body).toMatchObject({
         status: 'ok',
         service: 'alias-api',
@@ -84,7 +90,7 @@ describe('composition root against PostgreSQL', () => {
   });
 
   describe('error cases', () => {
-    it('answers GET /health with 500 INTERNAL_ERROR once the container is closed', async () => {
+    it('answers GET /health with 503 and the unavailable body once the container is closed', async () => {
       const closed = createContainer(env, { mailer: captureMailer });
       const { app } = createApiApp(closed);
       await closed.close();
@@ -93,13 +99,14 @@ describe('composition root against PostgreSQL', () => {
         headers: { 'x-request-id': 'closed-pool-req-1' },
       });
 
-      expect(res.status).toBe(500);
-      expect(await res.json()).toEqual({
-        error: {
-          code: 'INTERNAL_ERROR',
-          message: 'Internal server error',
-          requestId: 'closed-pool-req-1',
-        },
+      expect(res.status).toBe(503);
+      expect(res.headers.get('x-request-id')).toBe('closed-pool-req-1');
+      const json = (await res.json()) as Record<string, unknown>;
+      expect(json).not.toHaveProperty('error');
+      expect(HealthUnavailableResponseSchema.parse(json)).toMatchObject({
+        status: 'unavailable',
+        service: 'alias-api',
+        database: 'disconnected',
       });
     });
   });
