@@ -14,6 +14,11 @@ export interface AuthRequestState {
   createdUserIds: Set<string>;
   /** Set by `hooks.before` on the 2FA verify paths: the challenge's user and its lock state. */
   twoFactorAttempt?: { userId: string; wasLocked: boolean };
+  /**
+   * Set when Better Auth itself logs `account_not_linked` (its OAuth callback refused an implicit
+   * link). The only trace of the refusal a client cannot plant: the redirect URL is theirs.
+   */
+  linkRefused?: boolean;
 }
 
 const authRequestStorage = new AsyncLocalStorage<AuthRequestState>();

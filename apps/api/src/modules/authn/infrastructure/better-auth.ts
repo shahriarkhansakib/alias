@@ -70,6 +70,13 @@ const TWO_FACTOR_ENABLE_PATHS: ReadonlySet<string> = new Set([
 
 const NON_LINK_PROVIDER = 'credential';
 
+/**
+ * The message Better Auth 1.7.26 logs, at `error`, when its OAuth callback refuses an implicit
+ * link (`api/routes/callback.mjs`: `logger.error(result.error.split(" ").join("_"))`, where
+ * `oauth2/link-account.mjs` returns `"account not linked"`). Pinned by the refused-link test.
+ */
+const LINK_REFUSED_LOG_MESSAGE = 'account_not_linked';
+
 export function createBetterAuth(config: BetterAuthConfig) {
   const isProduction = config.nodeEnv === 'production';
   const audit = createAuthAuditRecorder({ auditLog: config.auditLog, logger: config.logger });
@@ -217,6 +224,19 @@ export function createBetterAuth(config: BetterAuthConfig) {
     // redirects to `/?error=…`, where nothing reads it.
     onAPIError: {
       errorURL: `${config.webOrigin}/login`,
+    },
+    // Better Auth's own log lines go to our pino logger. A custom `log` replaces its console
+    // output, so every line is forwarded at the same level, with the message only: its extra
+    // arguments can carry user data. It also gives the one trusted signal that an implicit
+    // OAuth link was refused (see `LINK_REFUSED_LOG_MESSAGE`).
+    logger: {
+      log(level, message) {
+        if (level === 'error' && message === LINK_REFUSED_LOG_MESSAGE) {
+          const state = currentAuthRequestState();
+          if (state) state.linkRefused = true;
+        }
+        config.logger[level]({ source: 'better-auth' }, message);
+      },
     },
     // Audit hooks. Better Auth runs every database `after` hook after its own transaction commits
     // (`queueAfterTransactionHook`), so all audit rows are written after commit, never in it.
@@ -369,18 +389,11 @@ export function createBetterAuth(config: BetterAuthConfig) {
           });
         } else if (ctx.path === '/callback/:id') {
           await audit.record(AUTHN_AUDIT_ACTIONS.oauthLinked, () => {
-            // Only a refusal Better Auth made itself. A POST callback is redirected back with
-            // every parameter as is, and a GET echoes the IdP's `error`, so a client could plant
-            // `error=account_not_linked` without signing in and fill the table.
-            if (ctx.method !== 'GET') return null;
-            const query = ctx.query as Record<string, unknown> | undefined;
-            if (query?.error !== undefined && query?.error !== null) return null;
+            // Only when Better Auth itself logged the refusal in this request. Never read the
+            // redirect: the client chooses its callback and error URLs, and Better Auth appends
+            // its own `error` after any the client planted there.
+            if (currentAuthRequestState()?.linkRefused !== true) return null;
             const provider = ctx.params?.id;
-            if (typeof provider !== 'string' || !socialProviderIds.has(provider)) return null;
-            const location = ctx.context.responseHeaders?.get('location');
-            if (!location) return null;
-            const error = new URL(location, config.baseUrl).searchParams.get('error');
-            if (error !== 'account_not_linked') return null;
             // The refused user is not known here; finding them would mean reading the profile.
             return {
               action: AUTHN_AUDIT_ACTIONS.oauthLinked,
@@ -388,7 +401,13 @@ export function createBetterAuth(config: BetterAuthConfig) {
               actorUserId: null,
               targetId: null,
               outcome: 'rejected',
-              metadata: { provider, reason: error },
+              metadata: {
+                provider:
+                  typeof provider === 'string' && socialProviderIds.has(provider)
+                    ? provider
+                    : 'unknown',
+                reason: LINK_REFUSED_LOG_MESSAGE,
+              },
             };
           });
         } else if (ctx.path === '/unlink-account') {

@@ -218,28 +218,41 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
   }
 
   /** Starts Google sign-in; returns the authorization URL and the state cookies. */
-  async function startGoogleSignIn(callbackURL = '/dashboard') {
+  async function startGoogleSignIn(callbackURL = '/dashboard', errorCallbackURL = '/login') {
     const res = await post('/api/auth/sign-in/social', {
       provider: 'google',
       callbackURL,
-      errorCallbackURL: '/login',
+      errorCallbackURL,
     });
     expect(res.status).toBe(200);
     const body = (await res.json()) as { url: string; redirect: boolean };
     return { authorizationUrl: new URL(body.url), cookie: mergeCookies('', res) };
   }
 
+  /** Starts linking Google to the signed-in user; returns the authorization URL and cookies. */
+  async function startGoogleLink(sessionCookieHeader: string, callbackURL: string) {
+    const res = await post(
+      '/api/auth/link-social',
+      { provider: 'google', callbackURL },
+      { cookie: sessionCookieHeader },
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { url: string; redirect: boolean };
+    return { authorizationUrl: new URL(body.url), cookie: mergeCookies(sessionCookieHeader, res) };
+  }
+
   /**
-   * Completes Google sign-in for `email`. Only Google's token endpoint is stubbed; the state,
-   * cookies and callback are Better Auth's own. Local requests go to the fetch saved before
-   * spying; any other host throws, so no test reaches a real third party.
+   * Runs Google's callback for a started sign-in or link. Only Google's token endpoint is
+   * stubbed (or made to fail with `tokenFails`); the state, cookies and callback are Better
+   * Auth's own. Local requests go to the fetch saved before spying; any other host throws, so no
+   * test reaches a real third party.
    */
-  async function completeGoogleSignIn(
+  async function googleCallback(
+    { authorizationUrl, cookie }: { authorizationUrl: URL; cookie: string },
     email: string,
     sub: string,
-    { emailVerified = true } = {},
+    { emailVerified = true, tokenFails = false } = {},
   ): Promise<Response> {
-    const { authorizationUrl, cookie } = await startGoogleSignIn();
     const realFetch = globalThis.fetch;
     let tokenRequests = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -250,6 +263,7 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
         throw new Error(`Unexpected network request in a test: ${url}`);
       }
       tokenRequests += 1;
+      if (tokenFails) return Response.json({ error: 'invalid_grant' }, { status: 400 });
       const now = Math.floor(Date.now() / 1000);
       return Response.json({
         access_token: `google-access-${sub}`,
@@ -275,9 +289,23 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
       headers: { cookie },
     });
     // The callback reached Google's (stubbed) token endpoint, so a refusal is Better Auth's
-    // linking decision, not a state or token-exchange failure.
+    // linking decision, not a state failure.
     expect(tokenRequests).toBe(1);
     return callback;
+  }
+
+  /** Completes Google sign-in for `email`. */
+  async function completeGoogleSignIn(
+    email: string,
+    sub: string,
+    {
+      emailVerified = true,
+      callbackURL = '/dashboard',
+      errorCallbackURL = '/login',
+    }: { emailVerified?: boolean; callbackURL?: string; errorCallbackURL?: string } = {},
+  ): Promise<Response> {
+    const started = await startGoogleSignIn(callbackURL, errorCallbackURL);
+    return googleCallback(started, email, sub, { emailVerified });
   }
 
   /** Enables TOTP 2FA for a verified user; returns the TOTP secret. */
@@ -938,6 +966,55 @@ describe('authn: Better Auth flows against PostgreSQL', () => {
       // A provider that is not configured.
       const unknown = await app.request('/api/auth/callback/github?code=x&state=forged');
       expect(unknown.status).toBe(302);
+
+      expect(await auditRows(AUTHN_AUDIT_ACTIONS.oauthLinked, null)).toHaveLength(before);
+    });
+
+    it('writes no rejected-link row for an error planted in errorCallbackURL', async () => {
+      const before = (await auditRows(AUTHN_AUDIT_ACTIONS.oauthLinked, null)).length;
+
+      // Better Auth appends its own `error` after the planted one; the token exchange fails.
+      const started = await startGoogleSignIn('/dashboard', '/login?error=account_not_linked');
+      const callback = await googleCallback(started, 'audit-forge-a@example.com', 'google-sub-a', {
+        tokenFails: true,
+      });
+      expect(callback.status).toBe(302);
+      const location = new URL(callback.headers.get('location') ?? '', WEB_ORIGIN);
+      expect(location.searchParams.getAll('error')[0]).toBe('account_not_linked');
+      expect(location.searchParams.getAll('error')).toHaveLength(2);
+
+      expect(await auditRows(AUTHN_AUDIT_ACTIONS.oauthLinked, null)).toHaveLength(before);
+    });
+
+    it('writes no rejected-link row for an error planted in callbackURL on a Google sign-up', async () => {
+      const before = (await auditRows(AUTHN_AUDIT_ACTIONS.oauthLinked, null)).length;
+      const email = 'audit-forge-b@example.com';
+
+      const callback = await completeGoogleSignIn(email, 'google-sub-forge-b', {
+        callbackURL: '/dashboard?error=account_not_linked',
+      });
+      expect(callback.status).toBe(302);
+      expect(callback.headers.get('location')).toContain('error=account_not_linked');
+      expect(mergeCookies('', callback)).toContain('session_token=');
+      expect(await providersOf(email)).toEqual(['google']);
+
+      expect(await auditRows(AUTHN_AUDIT_ACTIONS.oauthLinked, null)).toHaveLength(before);
+    });
+
+    it('writes no rejected-link row when a linked user re-links Google with a planted error', async () => {
+      const email = 'audit-forge-c@example.com';
+      await signUpVerified(email);
+      await completeGoogleSignIn(email, 'google-sub-forge-c');
+      vi.restoreAllMocks();
+      expect(await providersOf(email)).toEqual(['credential', 'google']);
+      const before = (await auditRows(AUTHN_AUDIT_ACTIONS.oauthLinked, null)).length;
+
+      const cookie = await sessionCookie(email);
+      const started = await startGoogleLink(cookie, '/login?error=account_not_linked');
+      const callback = await googleCallback(started, email, 'google-sub-forge-c');
+      expect(callback.status).toBe(302);
+      expect(callback.headers.get('location')).toContain('error=account_not_linked');
+      expect(await providersOf(email)).toEqual(['credential', 'google']);
 
       expect(await auditRows(AUTHN_AUDIT_ACTIONS.oauthLinked, null)).toHaveLength(before);
     });

@@ -229,12 +229,19 @@ the shared `AuditLogPort`. Every row has `targetType: 'user'` and the request's 
   transaction is open, and rethrows them after commit when one is).
 - **Metadata holds no personal data:** only provider ids, fixed reason codes and numbers. The
   reset identifier holds the token and is never copied.
-- **Only refusals Better Auth made itself.** A `POST` to `/callback/:id` is redirected to the
-  `GET` callback with every parameter as is, unchecked, and a `GET` echoes the IdP's `error`
-  (`api/routes/callback.mjs`). So a client could put `error=account_not_linked` in the redirect
-  without signing in. The refused-link row is written only for a `GET` that carried no `error`
-  parameter, for a configured provider (`google`). Never record a row from a value the client
-  can echo.
+- **Only refusals Better Auth made itself, detected from its own log call.** The redirect can't
+  be trusted: the client chooses `callbackURL` and `errorCallbackURL` in `/sign-in/social` and
+  `/link-social`, Better Auth appends its own `error` after any the client planted there
+  (`appendQueryParams`), and a `POST` to `/callback/:id` is redirected back with every parameter
+  as is. In 1.7.26 the refusal's only trace is `logger.error('account_not_linked')` in
+  `api/routes/callback.mjs`, called only when `handleOAuthUserInfo` returns
+  `"account not linked"`. Our Better Auth `logger.log` sets `linkRefused` in the request state on
+  exactly that call, and `hooks.after` on `/callback/:id` writes the row only when it is set.
+  Never record this row from the URL. The refused-link test fails if an upgrade changes the
+  message; the three forgery tests fail if the flag can be set from outside.
+- **Better Auth's log lines go to pino.** A custom `logger.log` replaces Better Auth's console
+  output, so it forwards every call at the same level with `{ source: 'better-auth' }` and the
+  message only, never the extra arguments, which can carry user data.
 - **The reset row depends on the identifier being stored in plain text.** The
   `reset-password:` prefix match works because `verification.storeIdentifier` is unset. If it is
   ever set to hash identifiers, `authn.password_reset.requested` silently stops being written:
