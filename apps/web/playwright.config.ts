@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
@@ -19,6 +20,12 @@ const apiInternalUrl = (
 ).replace(/\/+$/, '');
 const apiPort = Number(new URL(apiInternalUrl).port || '4100');
 const webOrigin = `http://localhost:${webPort}`;
+
+// The web server runs with NODE_ENV=production, so its proxy requires API_PROXY_SECRET. A fresh
+// random value per run, shared by both servers, sends every E2E flow through the real secret
+// path. Kept in process.env so worker processes, which load this file again, see the same value.
+process.env.E2E_API_PROXY_SECRET ??= randomBytes(32).toString('hex');
+const apiProxySecret = process.env.E2E_API_PROXY_SECRET;
 
 export default defineConfig({
   testDir: './e2e',
@@ -54,6 +61,7 @@ export default defineConfig({
         WEB_ORIGIN: webOrigin,
         TRUSTED_ORIGINS: webOrigin,
         AUTH_RATE_LIMIT_ENABLED: 'false',
+        API_PROXY_SECRET: apiProxySecret,
       },
     },
     {
@@ -69,6 +77,7 @@ export default defineConfig({
         NODE_ENV: 'production',
         PORT: String(webPort),
         API_INTERNAL_URL: apiInternalUrl,
+        API_PROXY_SECRET: apiProxySecret,
       },
     },
   ],

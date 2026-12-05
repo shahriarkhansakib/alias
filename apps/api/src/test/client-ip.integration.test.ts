@@ -56,7 +56,7 @@ describe('client IP for rate limits (proxy secret)', () => {
     await container?.close();
   });
 
-  function signIn(headers: Record<string, string>): Promise<Response> {
+  async function signIn(headers: Record<string, string>): Promise<Response> {
     return app.request('/api/auth/sign-in/email', {
       method: 'POST',
       headers: { 'content-type': 'application/json', origin: WEB_ORIGIN, ...headers },

@@ -1,26 +1,31 @@
+import type { ApiErrorEnvelope } from '@alias/contracts';
 import type { NextRequest } from 'next/server';
+import { buildUpstreamHeaders } from '@/lib/proxy-headers';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-const ALLOWED_FORWARD_HEADERS = [
-  'accept',
-  'accept-language',
-  'content-type',
-  'cookie',
-  'origin',
-  'referer',
-  'sec-fetch-dest',
-  'sec-fetch-mode',
-  'sec-fetch-site',
-  'user-agent',
-  'x-request-id',
-  'x-forwarded-for',
-  'x-forwarded-host',
-  'x-forwarded-proto',
-] as const;
-
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
+
+/** Each problem is logged once per process: enough to see it, without flooding the log. */
+const loggedOnce = new Set<string>();
+function logOnce(key: string, message: string): void {
+  if (loggedOnce.has(key)) return;
+  loggedOnce.add(key);
+  console.error(message);
+}
+
+/** A fixed answer: it never names or echoes the secret. */
+function misconfiguredResponse(): Response {
+  const body: ApiErrorEnvelope = {
+    error: {
+      code: 'PROXY_MISCONFIGURED',
+      message: 'The service is temporarily unavailable. Please try again later.',
+      requestId: crypto.randomUUID(),
+    },
+  };
+  return Response.json(body, { status: 500 });
+}
 
 function getApiInternalUrl(): string {
   return (process.env.API_INTERNAL_URL ?? 'http://127.0.0.1:4000').replace(/\/+$/, '');
@@ -35,13 +40,25 @@ async function proxyRequest(
   const incomingUrl = new URL(request.url);
   const upstreamUrl = `${getApiInternalUrl()}/api/${targetPath}${incomingUrl.search}`;
 
-  const headers = new Headers();
-  for (const headerName of ALLOWED_FORWARD_HEADERS) {
-    const value = request.headers.get(headerName);
-    if (value !== null) {
-      headers.set(headerName, value);
-    }
+  const production = process.env.NODE_ENV === 'production';
+  const upstream = buildUpstreamHeaders(request.headers, {
+    proxySecret: process.env.API_PROXY_SECRET,
+    production,
+  });
+  if (!upstream.ok) {
+    logOnce(
+      'proxy-secret-missing',
+      'API proxy refused a request: API_PROXY_SECRET is missing or shorter than 32 characters. Set the same value as on the API.',
+    );
+    return misconfiguredResponse();
   }
+  if (upstream.clientIpMissing && production) {
+    logOnce(
+      'client-ip-missing',
+      'API proxy found no client IP in x-real-ip or x-forwarded-for; forwarding without x-alias-client-ip.',
+    );
+  }
+  const headers = upstream.headers;
 
   const method = request.method.toUpperCase();
   const hasBody = method !== 'GET' && method !== 'HEAD';
