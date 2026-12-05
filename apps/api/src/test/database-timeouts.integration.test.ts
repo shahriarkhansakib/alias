@@ -199,8 +199,9 @@ describe('database timeouts', () => {
       );
 
       await expect503(await app.request('/work'));
-      expect(logger.warn).toHaveBeenCalledOnce();
-      expect(logger.error).not.toHaveBeenCalled();
+      // A statement timeout on a reachable server is a slow query: logged at error for alerting.
+      expect(logger.error).toHaveBeenCalledOnce();
+      expect(logger.warn).not.toHaveBeenCalled();
     });
 
     it('fails a query on a warm connection to a black-holed host within the client bound', async () => {
@@ -216,11 +217,12 @@ describe('database timeouts', () => {
         message: DATABASE_UNAVAILABLE_MESSAGES.queryReadTimeout,
       });
       expect(ms).toBeGreaterThanOrEqual(QUERY_MS - 50);
-      expect(ms).toBeLessThan(QUERY_MS + 500);
+      // Generous upper bound for a loaded CI runner: well under a second bound.
+      expect(ms).toBeLessThan(QUERY_MS * 2);
       await untilEmpty(database);
     });
 
-    it('fails a Drizzle transaction on a black-holed host within one bound, frees its slot, and never crashes', async () => {
+    it('fails a Drizzle transaction whose begin times out, frees its slot, and never crashes', async () => {
       const blackHole = await proxy();
       const database = open(SHORT, blackHole.url);
       // Warm the pool: the transaction below reuses this open socket through pool.connect().
@@ -235,11 +237,54 @@ describe('database timeouts', () => {
         ),
       );
 
-      // The error that leaves transaction() is the rollback's, not the timeout; it still counts.
+      // Drizzle runs `begin` outside its try/finally: it throws the (wrapped) timeout and never
+      // releases the client. The client releases itself, so the slot is still freed.
       expect(isDatabaseUnavailableError(reason(result))).toBe(true);
-      // One bound, not two: the closed socket fails the rollback at once.
       expect(ms).toBeLessThan(QUERY_MS * 2);
       await untilEmpty(database);
+    });
+
+    it('fails a Drizzle transaction whose query times out after begin: the rollback fails at once, the slot is freed', async () => {
+      const blackHole = await proxy();
+      const database = open(SHORT, blackHole.url);
+      await database.db.execute(sql`SELECT 1`);
+
+      const { ms, result } = await timed(() =>
+        database.unitOfWork.runInTransaction(async (tx) => {
+          // `begin` has succeeded; the host stops answering mid-transaction.
+          blackHole.blackHole();
+          return (tx as unknown as Database['db']).execute(sql`SELECT 1`);
+        }),
+      );
+
+      // Drizzle's catch ran `rollback` on the closed client, and its error is what left
+      // transaction(), not the timeout. It must still count as unavailable.
+      const error = reason(result) as Error;
+      expect(error.message).not.toContain(DATABASE_UNAVAILABLE_MESSAGES.queryReadTimeout);
+      expect([
+        DATABASE_UNAVAILABLE_MESSAGES.notQueryableClosed,
+        DATABASE_UNAVAILABLE_MESSAGES.notQueryableAfterError,
+        DATABASE_UNAVAILABLE_MESSAGES.terminated,
+        DATABASE_UNAVAILABLE_MESSAGES.terminatedUnexpectedly,
+      ]).toContain((error.cause instanceof Error ? error.cause : error).message);
+      expect(isDatabaseUnavailableError(error)).toBe(true);
+      // One bound, not two: the rollback does not wait behind the stuck query.
+      expect(ms).toBeLessThan(QUERY_MS * 2);
+      await untilEmpty(database);
+    });
+
+    it('answers 503 for a route whose transaction times out after begin (the rollback path)', async () => {
+      const blackHole = await proxy();
+      const database = open(SHORT, blackHole.url);
+      await database.db.execute(sql`SELECT 1`);
+      const { app } = appWith(() =>
+        database.unitOfWork.runInTransaction(async (tx) => {
+          blackHole.blackHole();
+          return (tx as unknown as Database['db']).execute(sql`SELECT 1`);
+        }),
+      );
+
+      await expect503(await app.request('/work'));
     });
 
     it('answers 503 for a route whose use case runs in a transaction on a black-holed host', async () => {

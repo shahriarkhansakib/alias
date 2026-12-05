@@ -3,6 +3,7 @@ import {
   DATABASE_UNAVAILABLE_MESSAGES,
   databaseErrorCode,
   describeDatabaseError,
+  findDatabaseUnavailableError,
   isDatabaseUnavailableError,
 } from './connection-error.js';
 
@@ -182,6 +183,16 @@ describe('isDatabaseUnavailableError', () => {
       'ECONNRESET',
       'ETIMEDOUT',
       'EPIPE',
+      'ENOTFOUND',
+      'EAI_AGAIN',
+      'EHOSTUNREACH',
+      'ENETUNREACH',
+      '53300',
+      '08000',
+      '08001',
+      '08003',
+      '08004',
+      '08006',
       '57014',
       '57P01',
       '57P02',
@@ -199,6 +210,17 @@ describe('isDatabaseUnavailableError', () => {
     it('matches an unavailable error wrapped by Drizzle', () => {
       const slotWait = new Error(DATABASE_UNAVAILABLE_MESSAGES.slotWaitTimeout);
       expect(isDatabaseUnavailableError(drizzleWrapped(slotWait))).toBe(true);
+    });
+
+    it("returns the driver's own error, never Drizzle's wrapper with the query parameters", () => {
+      const wrapped = new Error('Failed query: select 1 where token = $1\nparams: secret-token', {
+        cause: pgError('57014', 'canceling statement due to statement timeout'),
+      });
+
+      expect(findDatabaseUnavailableError(wrapped)).toEqual({
+        code: '57014',
+        message: 'canceling statement due to statement timeout',
+      });
     });
 
     it("matches pg-pool's connect timeout through its cause as well", () => {
@@ -234,6 +256,7 @@ describe('isDatabaseUnavailableError', () => {
       expect(isDatabaseUnavailableError(null)).toBe(false);
       expect(isDatabaseUnavailableError(undefined)).toBe(false);
       expect(isDatabaseUnavailableError('timeout exceeded when trying to connect')).toBe(false);
+      expect(findDatabaseUnavailableError(new Error('boom'))).toBeUndefined();
     });
   });
 });

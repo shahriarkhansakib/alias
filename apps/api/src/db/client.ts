@@ -38,7 +38,7 @@ export interface DatabaseOptions {
    * either way.
    */
   queryTimeouts?: 'request' | 'none';
-  /** Logs (at `warn`) a connection closed after a client-side query timeout, and pool errors. */
+  /** Logs (at `warn`) every client-side query timeout, and idle client failures. */
   logger?: Pick<Logger, 'warn'>;
   /** Tests only: shorter bounds and a smaller pool. */
   statementTimeoutMs?: number;
@@ -62,39 +62,52 @@ function createBoundedClientClass(logger: DatabaseOptions['logger']) {
   return class BoundedClient extends pg.Client {
     // biome-ignore lint/suspicious/noExplicitAny: wraps every overload of pg's Client#query.
     override query(...args: any[]): any {
-      const last = args.length - 1;
-      const callback = args[last];
-      if (typeof callback === 'function') {
-        args[last] = (error: unknown, result: unknown) => {
+      const wrap =
+        (callback: (error: unknown, result: unknown) => void) =>
+        (error: unknown, result: unknown) => {
           if (error) this.closeAfterReadTimeout(error);
           callback(error, result);
         };
-        // biome-ignore lint/suspicious/noExplicitAny: see above.
-        return (super.query as (...a: any[]) => any)(...args);
+
+      const last = args.length - 1;
+      if (typeof args[last] === 'function') {
+        args[last] = wrap(args[last]);
+      } else if (
+        typeof args[0] === 'object' &&
+        args[0] !== null &&
+        typeof args[0].callback === 'function' &&
+        typeof args[0].submit !== 'function'
+      ) {
+        // A config object with its own `callback` (pg calls it instead of returning a promise).
+        args[0] = { ...args[0], callback: wrap(args[0].callback) };
       }
 
       // biome-ignore lint/suspicious/noExplicitAny: see above.
       const result = (super.query as (...a: any[]) => any)(...args);
       // Registered before the caller's own handlers, so it runs first. The derived promise is
-      // never rejected; the caller still gets the original rejection.
+      // never rejected (closeAfterReadTimeout never throws); the caller still gets the original
+      // rejection.
       if (result instanceof Promise) {
         result.catch((error: unknown) => this.closeAfterReadTimeout(error));
       }
       return result;
     }
 
+    /** Never throws: it runs inside pg's timer or a promise handler, where a throw would crash. */
     private closeAfterReadTimeout(error: unknown): void {
       if (!isQueryReadTimeout(error)) return;
-      // Closing the socket makes the client emit `error` ("Connection terminated unexpectedly").
-      // A checked-out client may have no listener (pg-pool removes its idle one; `pool.connect()`
-      // callers such as Drizzle's `transaction()` add none), and an unhandled `error` event
-      // crashes the process. The error is ours, so we handle it.
-      this.once('error', () => {
-        logger?.warn(
-          { code: 'DATABASE_QUERY_TIMEOUT' },
-          'Database query timed out on the client; connection closed',
-        );
-      });
+      logger?.warn(
+        { code: 'DATABASE_QUERY_TIMEOUT' },
+        'Database query timed out on the client; connection closed',
+      );
+
+      // Safety net only. The release below ends the client first (`client.end()` sets
+      // `_ending`), so pg then emits no `error` for the closed socket. Should the order ever
+      // change, a checked-out client may have no `error` listener (pg-pool removes its idle one;
+      // `pool.connect()` callers such as Drizzle's `transaction()` add none), and an unhandled
+      // `error` event would crash the process.
+      this.once('error', () => {});
+
       // `connection.stream` is a pg internal; pg itself destroys it the same way in pipeline mode.
       // `client.unit.test.ts` and the integration tests pin this behaviour across pg upgrades.
       const { connection } = this as unknown as { connection?: { stream?: { destroy(): void } } };
@@ -110,7 +123,11 @@ function createBoundedClientClass(logger: DatabaseOptions['logger']) {
       const release = checkedOut.release;
       if (typeof release === 'function') {
         checkedOut.release = () => {};
-        release(error as Error);
+        try {
+          release(error as Error);
+        } catch {
+          // Already released by its holder before the timer fired: the pool has it already.
+        }
       }
     }
   };

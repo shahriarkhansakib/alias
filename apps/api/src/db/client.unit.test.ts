@@ -39,7 +39,8 @@ function poolOptions(database: ReturnType<typeof createDatabase>): PoolOptions {
  * on a query to a host that stopped answering.
  */
 function unconnectedClient(queryTimeoutMs: number) {
-  const database = open({ queryTimeoutMs });
+  const logger = { warn: vi.fn() };
+  const database = open({ queryTimeoutMs, logger });
   const Client = poolOptions(database).Client;
   if (!Client) throw new Error('Expected the bounded Client class');
   const client = new Client({
@@ -50,7 +51,7 @@ function unconnectedClient(queryTimeoutMs: number) {
   (client as unknown as { connection: { stream: { destroy: () => void } } }).connection.stream = {
     destroy,
   } as never;
-  return { client, destroy };
+  return { client, destroy, logger };
 }
 
 describe('createDatabase', () => {
@@ -72,9 +73,8 @@ describe('createDatabase', () => {
       expect(options.Client).toBeTypeOf('function');
     });
 
-    it('closes the socket when a callback query hits the client-side bound', async () => {
-      const { client, destroy } = unconnectedClient(20);
-      const listenersBefore = client.listenerCount('error');
+    it('closes the socket and logs at warn when a callback query hits the client-side bound', async () => {
+      const { client, destroy, logger } = unconnectedClient(20);
 
       const error = await new Promise<Error>((resolve) => {
         client.query('SELECT 1', (err: Error) => resolve(err));
@@ -82,8 +82,22 @@ describe('createDatabase', () => {
 
       expect(error.message).toBe(DATABASE_UNAVAILABLE_MESSAGES.queryReadTimeout);
       expect(destroy).toHaveBeenCalledOnce();
-      // The client handles the `error` event the closed socket causes, so it never crashes.
-      expect(client.listenerCount('error')).toBe(listenersBefore + 1);
+      expect(logger.warn).toHaveBeenCalledOnce();
+      expect(logger.warn).toHaveBeenCalledWith(
+        { code: 'DATABASE_QUERY_TIMEOUT' },
+        'Database query timed out on the client; connection closed',
+      );
+    });
+
+    it('closes the socket when the callback is passed inside the query config', async () => {
+      const { client, destroy } = unconnectedClient(20);
+
+      const error = await new Promise<Error>((resolve) => {
+        client.query({ text: 'SELECT 1', callback: (err: Error) => resolve(err) } as never);
+      });
+
+      expect(error.message).toBe(DATABASE_UNAVAILABLE_MESSAGES.queryReadTimeout);
+      expect(destroy).toHaveBeenCalledOnce();
     });
 
     it('closes the socket when a promise query (as Drizzle sends) hits the client-side bound', async () => {
@@ -94,6 +108,7 @@ describe('createDatabase', () => {
       );
       expect(destroy).toHaveBeenCalledOnce();
     });
+
     it('hands a checked-out client back to the pool with the error, once, so the slot is freed', async () => {
       const { client } = unconnectedClient(20);
       const poolRelease = vi.fn();
@@ -157,6 +172,19 @@ describe('createDatabase', () => {
   });
 
   describe('error cases', () => {
+    it('never throws when the holder had already released the client before the timer fired', async () => {
+      const { client, destroy } = unconnectedClient(20);
+      // pg-pool's release throws when called twice; this one models a client already returned.
+      (client as unknown as { release: () => void }).release = () => {
+        throw new Error('Release called on client which has already been released to the pool.');
+      };
+
+      await expect(client.query({ text: 'SELECT 1' })).rejects.toThrow(
+        DATABASE_UNAVAILABLE_MESSAGES.queryReadTimeout,
+      );
+      expect(destroy).toHaveBeenCalledOnce();
+    });
+
     it('rejects ping() when the database refuses connections', async () => {
       const database = open();
 

@@ -1,14 +1,13 @@
 import type { ErrorHandler } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import {
-  databaseErrorCode,
-  describeDatabaseError,
-  isDatabaseUnavailableError,
-} from '../../db/connection-error.js';
+import { describeDatabaseError, findDatabaseUnavailableError } from '../../db/connection-error.js';
 import { AppError } from '../errors.js';
 import { generateId } from '../id.js';
 import type { Logger } from '../logger.js';
 import type { AppEnv } from './types.js';
+
+/** Postgres query_canceled: `statement_timeout` fired. */
+const STATEMENT_TIMEOUT_CODE = '57014';
 
 export const SERVICE_UNAVAILABLE_MESSAGE = 'Service temporarily unavailable, retry later';
 
@@ -42,7 +41,8 @@ function httpExceptionCode(status: number) {
  * - `AppError`: its own code and status.
  * - `HTTPException`: its status, with a code derived from it.
  * - A database that is temporarily unavailable (pool or query timeout, lost connection; see
- *   `isDatabaseUnavailableError`): 503 `SERVICE_UNAVAILABLE`, logged at `warn`.
+ *   `findDatabaseUnavailableError`): 503 `SERVICE_UNAVAILABLE`, logged at `warn` (a statement
+ *   timeout at `error`) with the driver's error only.
  * - Anything else: 500 `INTERNAL_ERROR` without a stack trace, logged at `error`.
  */
 export function createErrorHandler(deps: ErrorHandlerDependencies): ErrorHandler<AppEnv> {
@@ -81,12 +81,18 @@ export function createErrorHandler(deps: ErrorHandlerDependencies): ErrorHandler
       );
     }
 
-    if (isDatabaseUnavailableError(error)) {
-      logger.warn(
+    const unavailable = findDatabaseUnavailableError(error);
+    if (unavailable) {
+      // Only the driver's own code and message: a wrapper such as Drizzle's `Failed query: …
+      // params: …` carries query parameters (session tokens, emails), which pino cannot redact
+      // inside a string. A statement timeout (57014) on a reachable server is a slow query, so it
+      // is logged at `error` for alerting; outages are `warn`.
+      const level = unavailable.code === STATEMENT_TIMEOUT_CODE ? 'error' : 'warn';
+      logger[level](
         {
           requestId,
-          code: databaseErrorCode(error),
-          reason: describeDatabaseError(error, deps.databaseUrl, { hint: false }),
+          code: unavailable.code,
+          reason: describeDatabaseError(unavailable, deps.databaseUrl, { hint: false }),
         },
         'Database unavailable',
       );

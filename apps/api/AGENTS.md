@@ -237,19 +237,30 @@ constants, no env vars:
   the active one on that socket, so everything queued behind it (Drizzle's `rollback`) would wait.
   The pool's client class (`BoundedClient`) closes the socket and hands itself back to the pool
   with the error: the slot is freed even when the caller never releases it (Drizzle's
-  `transaction()` runs `begin` outside its try/finally; Better Auth's adapter uses it too). It
-  handles the `error` event the closed socket causes, so a checked-out client with no listener
-  never crashes the process. This relies on two `pg` internals (`connection.stream`, `release`
+  `transaction()` runs `begin` outside its try/finally; Better Auth's adapter uses it too). The
+  caller's own later `release()` becomes a no-op, and a release that fails because the holder
+  already released is swallowed: this code runs in pg's timer, where a throw would crash. Because
+  the pool ends the client first, pg emits no `error` for the closed socket; a silent `error`
+  listener stays as a safety net. Each client-side timeout is logged at `warn`
+  (`DATABASE_QUERY_TIMEOUT`). This relies on two `pg` internals (`connection.stream`, `release`
   on a checked-out client); `db/client.unit.test.ts` and `test/database-timeouts.integration.test.ts`
   pin them, so a `pg` upgrade that changes them fails loudly.
 - **503, not 500.** `isDatabaseUnavailableError` (`db/connection-error.ts`) matches, anywhere in the
   cause / AggregateError chain: the `pg-pool` slot-wait and connect timeouts, `Query read timeout`,
   a lost or closed connection (`Connection terminated…`, `… is not queryable`, which is what a
-  failed `rollback` throws), the codes `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EPIPE`, and
-  Postgres's `57014`, `57P01`–`57P03`. Driver messages carry no code, so they are matched by exact
-  text (`DATABASE_UNAVAILABLE_MESSAGES`). `onError` answers these with the error envelope and logs
-  them at `warn` with `requestId`, `code` and `reason` (never the connection string). No
-  `Retry-After` header.
+  failed `rollback` throws), the socket and DNS codes `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`,
+  `EPIPE`, `ENOTFOUND`, `EAI_AGAIN`, `EHOSTUNREACH`, `ENETUNREACH`, and Postgres's `53300`
+  (too many connections), class `08`, `57014` and `57P01`–`57P03`. Driver messages carry no code,
+  so they are matched by exact text (`DATABASE_UNAVAILABLE_MESSAGES`). `onError` answers these with
+  the error envelope and no `Retry-After` header.
+- **Logged without query parameters.** `findDatabaseUnavailableError` returns the driver's own
+  error, never Drizzle's `Failed query: … params: …` wrapper, whose parameters (session tokens,
+  emails) pino cannot redact inside a string. The log line has `requestId`, `code` and `reason`,
+  never the connection string. Outages log at `warn`; a `57014` statement timeout on a reachable
+  server is a slow query, so it logs at `error` for alerting.
+- **The socket codes are not database-specific.** An outbound call to another service whose error
+  reached `onError` would also answer 503 and log "Database unavailable". None does today (the
+  mailer runs inside Better Auth); revisit this when one is added.
 - **Idle client failures are logged, not fatal.** The pool's `error` event (an idle client ended
   by a Postgres restart) is logged at `warn`; without a listener Node would exit.
 - **Lock waits count too.** `statement_timeout` is per connection, so it also bounds a lock wait:
@@ -263,7 +274,7 @@ constants, no env vars:
   connect timeout. `scripts/bootstrap-admin.ts` builds through the container and gets the request
   bounds.
 - **Not covered: `/api/auth/*`.** Better Auth's handler turns its own errors into a 500 Response
-  before `onError` sees them, so a timeout there still answers 500 (follow-up issue). Session
+  before `onError` sees them, so a timeout there still answers 500 (#29). Session
   checks in `requireAuth` call Better Auth directly and do answer 503.
 
 ## Running and logging

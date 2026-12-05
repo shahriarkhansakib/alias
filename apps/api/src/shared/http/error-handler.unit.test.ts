@@ -78,14 +78,30 @@ describe('createErrorHandler', () => {
       expect(body.error.code).toBe('SERVICE_UNAVAILABLE');
     });
 
-    it('answers 503 for a statement timeout (57014)', async () => {
-      const { res } = await call(
+    it('answers 503 for a statement timeout (57014), logged at error since it is a slow query', async () => {
+      const { res, logger } = await call(
         Object.assign(new Error('canceling statement due to statement timeout'), {
           code: '57014',
         }),
       );
 
       expect(res.status).toBe(503);
+      expect(logger.error).toHaveBeenCalledOnce();
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    it("never logs the query parameters from Drizzle's wrapper (session tokens, emails)", async () => {
+      const wrapped = new Error(
+        'Failed query: select * from "session" where "token" = $1\nparams: secret-session-token',
+        { cause: new Error(DATABASE_UNAVAILABLE_MESSAGES.queryReadTimeout) },
+      );
+      const { res, logger } = await call(wrapped);
+
+      expect(res.status).toBe(503);
+      const logged = JSON.stringify(logger.warn.mock.calls);
+      expect(logged).toContain(DATABASE_UNAVAILABLE_MESSAGES.queryReadTimeout);
+      expect(logged).not.toContain('secret-session-token');
+      expect(logged).not.toContain('Failed query');
     });
 
     it('never logs the connection string or its password', async () => {
