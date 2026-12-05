@@ -32,13 +32,25 @@ const getMeRoute = createRoute({
 });
 
 export function createAuthRouter(deps: {
-  handleAuthRequest: (request: Request) => Promise<Response>;
+  handleAuthRequest: (request: Request, context: { requestId: string | null }) => Promise<Response>;
   requireAuth: MiddlewareHandler<AppEnv>;
 }) {
   const router = createOpenAPIApp();
 
-  router.on(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'], '/api/auth/*', (c) => {
-    return deps.handleAuthRequest(c.req.raw);
+  router.on(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'], '/api/auth/*', async (c) => {
+    const requestId = c.get('requestId') ?? null;
+    const response = await deps.handleAuthRequest(c.req.raw, { requestId });
+    if (!requestId) return response;
+    // Better Auth's Response replaces the one the request-id middleware set its header on, and
+    // its headers may be immutable (redirects), so copy them to carry `x-request-id` like every
+    // other API response. Copying keeps each Set-Cookie header.
+    const headers = new Headers(response.headers);
+    headers.set('x-request-id', requestId);
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
   });
 
   router.use('/api/v1/me', deps.requireAuth);

@@ -88,6 +88,7 @@ export function createContainer(
     googleClientId: env.googleClientId,
     googleClientSecret: env.googleClientSecret,
     rateLimitEnabled: overrides.rateLimitEnabled ?? env.authRateLimitEnabled,
+    auditLog,
   });
 
   const authz = createAuthzInfrastructure(database.db, {

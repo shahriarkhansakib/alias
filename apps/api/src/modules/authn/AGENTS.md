@@ -20,7 +20,13 @@ nothing about permissions; that is `authz`.
   `name`, `emailVerified`, `mfaEnabled`).
 - `userLookup` (`AuthUserLookupPort`): `findByEmail` and `findByIds` over the `user` table, used by
   `platform-admin`.
-- `handleAuthRequest`: Better Auth's request handler.
+- `handleAuthRequest(request, { requestId })`: Better Auth's request handler. It runs the
+  handler inside the request's `AsyncLocalStorage` state (`infrastructure/auth-audit.ts`), so
+  the audit hooks know the request id. `http/routes.ts` passes `c.get('requestId')` and copies
+  `x-request-id` onto Better Auth's response, like every other API response.
+
+The config also takes the shared `auditLog` (`AuditLogPort`, from the container); see "Audit
+events".
 
 It also exports `createRequireAuthMiddleware(sessionResolver)`, `createAuthRouter(deps)` and
 `createCsrfOriginMiddleware(trustedOrigins)` (see "CSRF").
@@ -28,7 +34,8 @@ It also exports `createRequireAuthMiddleware(sessionResolver)`, `createAuthRoute
 **Use cases.** `application/get-current-user.ts` (`getCurrentUserProfile`) shapes the `/me`
 response. All other auth flows are Better Auth's own.
 
-**Ports** (`domain/ports.ts`): `SessionResolverPort`, `AuthUserLookupPort`.
+**Ports** (`domain/ports.ts`): `SessionResolverPort`, `AuthUserLookupPort`. The audit event
+names and shape are in `domain/audit-events.ts` (`AUTHN_AUDIT_ACTIONS`, exported by the barrel).
 
 **Tables** (`infrastructure/schema.ts`, Better Auth's model): `user` (with `two_factor_enabled`),
 `session`, `account`, `verification`, `two_factor`, `rate_limit`. IDs come from `generateId()`
@@ -184,17 +191,92 @@ What reaches the API through Vercel → the web proxy → Railway must be checke
 before `trustedProxies` is set; that is a blocker for the first production deploy. Do not guess
 proxy ranges here.
 
-**Two-factor lockout.** `twoFactor({ accountLockout })`: 10 failed verifications in a row, across
-challenges and factors, lock the account's 2FA for 15 minutes (`two_factor.failed_verification_count`
-and `locked_until`). While locked, even a correct code answers 429 `ACCOUNT_TEMPORARILY_LOCKED`.
-A success resets the count. Separately, each sign-in challenge allows 5 TOTP codes before it must
-be restarted (Better Auth's own rule).
+**Two-factor lockout.** `twoFactor({ accountLockout: TWO_FACTOR_LOCKOUT })`: 10 failed verifications
+in a row, across challenges and factors, lock the account's 2FA for 15 minutes
+(`two_factor.failed_verification_count` and `locked_until`). While locked, even a correct code
+answers 429 `ACCOUNT_TEMPORARILY_LOCKED`. A success resets the count. Separately, each sign-in
+challenge allows 5 TOTP codes before it must be restarted (Better Auth's own rule).
+
+**Audit events** (#12). Better Auth's hooks write one `audit_logs` row per security event through
+the shared `AuditLogPort`. Every row has `targetType: 'user'` and the request's `requestId`;
+`targetId` is the user's id, except on the refused link, where it is `null`.
+
+| Action | Actor (`actorType`, `actorUserId`) | Target | Outcome | Metadata | Hook (Better Auth 1.7.26) |
+| --- | --- | --- | --- | --- | --- |
+| `authn.password_reset.requested` | `user`, `null` (anyone can ask) | the user | `success` | none | `databaseHooks.verification.create.after`, identifier `reset-password:…` |
+| `authn.password_reset.completed` | `user`, the user | the user | `success` | none | `emailAndPassword.onPasswordReset` |
+| `authn.email.verified` | `user`, the user | the user | `success` | none | `emailVerification.afterEmailVerification` |
+| `authn.oauth.linked` | `user`, the user | the user | `success` | `provider` | `databaseHooks.account.create.after` (not `credential`, not a sign-up) |
+| `authn.oauth.linked` | `user`, `null` | `null` | `rejected` | `provider`, `reason: account_not_linked` | `hooks.after` on `/callback/:id` |
+| `authn.oauth.unlinked` | `user`, the user | the user | `success` | `provider` | `databaseHooks.account.delete.after` (not `credential`) |
+| `authn.oauth.unlinked` | `user`, the user | the user | `rejected` | `provider`, `reason: FAILED_TO_UNLINK_LAST_ACCOUNT` | `hooks.after` on `/unlink-account` |
+| `authn.2fa.enabled` | `user`, the user | the user | `success` | none | `databaseHooks.user.update.after` on `/two-factor/verify-totp` (enrollment), `/verify-otp`, `/enable` |
+| `authn.2fa.disabled` | `user`, the user | the user | `success`, or `noop` if it was already off | none | `databaseHooks.user.update.after` on `/two-factor/disable` |
+| `authn.2fa.locked_out` | `system`, `null` | the user | `success` | `maxFailedAttempts`, `durationSeconds` | `hooks.before` + `hooks.after` on the three `/two-factor/verify-*` paths |
+
+- **Written after commit, never in a transaction.** Better Auth runs database `after` hooks
+  through `queueAfterTransactionHook`, i.e. after its own transaction commits, and that
+  transaction is the adapter's, not our `TransactionContext`. The callbacks and `hooks.after`
+  also run after the writes. So every row is appended without `tx`.
+- **Auditing never breaks an auth flow.** Each hook body runs in `audit.record(action, build)`
+  (`infrastructure/auth-audit.ts`): one `try/catch` around building the entry (shape and path
+  checks, cookie and `two_factor` reads) and the write. Only a cheap path test may run before it.
+  `user.update.after` is also called by `updateManyWithHooks` with a count or `null` instead of a
+  row, so it checks the shape inside `record`. A failure logs one `error` line (action, error
+  code, error name, request id; never the message, which for a database error can carry the
+  query's parameters) and is swallowed. Without that, a throw from a hook would
+  turn an already saved change into a 500 (Better Auth runs queued hooks inline when no
+  transaction is open, and rethrows them after commit when one is).
+- **Metadata holds no personal data:** only provider ids, fixed reason codes and numbers. The
+  reset identifier holds the token and is never copied.
+- **Only refusals Better Auth made itself, detected from its own log call.** The redirect can't
+  be trusted: the client chooses `callbackURL` and `errorCallbackURL` in `/sign-in/social` and
+  `/link-social`, Better Auth appends its own `error` after any the client planted there
+  (`appendQueryParams`), and a `POST` to `/callback/:id` is redirected back with every parameter
+  as is. In 1.7.26 the refusal's only trace is `logger.error('account_not_linked')` in
+  `api/routes/callback.mjs`, called only when `handleOAuthUserInfo` returns
+  `"account not linked"`. Our Better Auth `logger.log` sets `linkRefused` in the request state on
+  exactly that call, and `hooks.after` on `/callback/:id` writes the row only when it is set.
+  Never record this row from the URL. The refused-link test fails if an upgrade changes the
+  message; the three forgery tests fail if the flag can be set from outside.
+- **Better Auth's log lines go to pino.** A custom `logger.log` replaces Better Auth's console
+  output, so it forwards every call at the same level with `{ source: 'better-auth' }` and the
+  message only, never the extra arguments, which can carry user data.
+- **The reset row depends on the identifier being stored in plain text.** The
+  `reset-password:` prefix match works because `verification.storeIdentifier` is unset. If it is
+  ever set to hash identifiers, `authn.password_reset.requested` silently stops being written:
+  move that event to another hook first.
+- **`requestId` is not proof.** `src/app.ts` accepts a client's own `x-request-id` (8–64
+  `[A-Za-z0-9_-]`), and it lands in `audit_logs.request_id`. Use it to correlate log lines, not
+  as evidence. #24 makes the audit id server-generated.
+- **Lockout detection.** The lockout counter is written with `adapter.incrementOne`, which fires
+  no hooks. `hooks.before` reads the challenge's user from the signed `two_factor` cookie with
+  Better Auth's own helpers (`createAuthCookie`, `getSignedCookie`, `findVerificationValue`) and
+  notes whether `two_factor.locked_until` is already in the future. `hooks.after` writes the row
+  when it was not locked before and is now, and the answer is not `ACCOUNT_TEMPORARILY_LOCKED`.
+  Exactly once for sequential attempts; **at least once under concurrency** (two racing requests
+  can both see the transition). That deviates on purpose from "exactly one row": for a security
+  event, a duplicate is better than a miss.
+- A Google sign-up of a new user is not a link: `user.create.after` marks the user in the
+  request state, and `account.create.after` skips that user's account. That hook writes no row,
+  so a failure in it is logged as `authn.internal.user_created` (`AUTHN_AUDIT_LOG_LABELS`), never
+  as an audit action.
+- A refused implicit link does not know its user (finding it would mean reading the Google
+  profile), so `targetId` is `null`.
+- Disabling 2FA reads the previous value from `context.context.session.user`, which is loaded
+  from the database before the update because `session.cookieCache` is off. Turning the cookie
+  cache on would make that value stale.
+- **Email verifications that are not audited.** A Google sign-in can set `emailVerified: true`
+  through `updateUser` (`oauth2/link-account.mjs`) without calling `afterEmailVerification`, so
+  it writes no `authn.email.verified` row. And if `user.changeEmail` is ever enabled (it is off),
+  `afterEmailVerification` also fires on an email change for an already verified user, which
+  would record a false `authn.email.verified`: fix the hook before enabling it.
+- Sign-in and sign-out are not audited (out of scope for #12).
 
 **Not covered yet:**
 
 - Password sign-in has no per-account lockout, only the per-IP limits above, so guessing spread
-  over many IPs never hits a limit. Planned together with the auth audit events (#12).
-- Auth events (sign-in, reset, link, lockout) write no `audit_logs` rows yet (#12).
+  over many IPs never hits a limit. Planned in #23.
 - The Google ID token (email, name, picture, `sub`) is stored in plain text in
   `account.id_token`. A `databaseHooks.account` hook could drop it before it is written; not done
   here.
