@@ -248,7 +248,7 @@ the shared `AuditLogPort`. Every row has `targetType: 'user'` and the request's 
   move that event to another hook first.
 - **`requestId` is not proof.** `src/app.ts` accepts a client's own `x-request-id` (8–64
   `[A-Za-z0-9_-]`), and it lands in `audit_logs.request_id`. Use it to correlate log lines, not
-  as evidence.
+  as evidence. #24 makes the audit id server-generated.
 - **Lockout detection.** The lockout counter is written with `adapter.incrementOne`, which fires
   no hooks. `hooks.before` reads the challenge's user from the signed `two_factor` cookie with
   Better Auth's own helpers (`createAuthCookie`, `getSignedCookie`, `findVerificationValue`) and
@@ -274,7 +274,7 @@ the shared `AuditLogPort`. Every row has `targetType: 'user'` and the request's 
 **Not covered yet:**
 
 - Password sign-in has no per-account lockout, only the per-IP limits above, so guessing spread
-  over many IPs never hits a limit. Planned as its own follow-up issue (not filed yet).
+  over many IPs never hits a limit. Planned in #23.
 - The Google ID token (email, name, picture, `sub`) is stored in plain text in
   `account.id_token`. A `databaseHooks.account` hook could drop it before it is written; not done
   here.
