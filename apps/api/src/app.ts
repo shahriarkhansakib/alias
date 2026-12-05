@@ -15,6 +15,7 @@ import {
 import { createPlatformAdminRouter } from './modules/platform-admin/index.js';
 import { AppError } from './shared/errors.js';
 import { createOpenAPIApp } from './shared/http/openapi.js';
+import { parseClientRequestId } from './shared/http/request-id.js';
 import { requestLogFields } from './shared/http/request-log.js';
 import { generateId } from './shared/id.js';
 
@@ -27,11 +28,11 @@ export function createApiApp(container: AppContainer) {
   const app = createOpenAPIApp();
 
   app.use('*', async (c, next) => {
-    const incomingRequestId = c.req.header('x-request-id');
-    const requestId =
-      incomingRequestId && /^[a-zA-Z0-9_-]{8,64}$/.test(incomingRequestId)
-        ? incomingRequestId
-        : generateId();
+    // Always our own id: it reaches the response header, error envelopes and audit rows, so a
+    // caller must never choose it (#24). The caller's own id is only logged, and deliberately not
+    // put in the context, so no route or audit row can pick it up.
+    const requestId = generateId();
+    const clientRequestId = parseClientRequestId(c.req.header('x-request-id'));
 
     c.set('requestId', requestId);
     c.header('x-request-id', requestId);
@@ -43,6 +44,7 @@ export function createApiApp(container: AppContainer) {
       logger.info(
         requestLogFields({
           requestId,
+          clientRequestId,
           method: c.req.method,
           path: c.req.path,
           status: c.res.status,

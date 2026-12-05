@@ -29,9 +29,35 @@ describe('request log path redaction', () => {
         durationMs: 4,
       });
     });
+
+    it('keeps a clientRequestId when one is given', () => {
+      const logged = requestLogFields({
+        requestId: 'req-12345678',
+        clientRequestId: 'client-id-0001',
+        method: 'GET',
+        path: '/health',
+        status: 200,
+        durationMs: 1,
+      });
+
+      expect(logged.clientRequestId).toBe('client-id-0001');
+    });
   });
 
   describe('edge cases', () => {
+    it('leaves out the clientRequestId key when none was sent', () => {
+      expect(fields('/health')).not.toHaveProperty('clientRequestId');
+      const logged = requestLogFields({
+        requestId: 'req-12345678',
+        clientRequestId: null,
+        method: 'GET',
+        path: '/health',
+        status: 200,
+        durationMs: 1,
+      });
+      expect(logged).not.toHaveProperty('clientRequestId');
+    });
+
     it('leaves the reset-password body route unchanged (no token in the path)', () => {
       expect(redactSensitivePath('/api/auth/reset-password')).toBe('/api/auth/reset-password');
     });

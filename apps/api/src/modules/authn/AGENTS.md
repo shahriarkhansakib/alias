@@ -263,9 +263,11 @@ the shared `AuditLogPort`. Every row has `targetType: 'user'` and the request's 
   `reset-password:` prefix match works because `verification.storeIdentifier` is unset. If it is
   ever set to hash identifiers, `authn.password_reset.requested` silently stops being written:
   move that event to another hook first.
-- **`requestId` is not proof.** `src/app.ts` accepts a client's own `x-request-id` (8–64
-  `[A-Za-z0-9_-]`), and it lands in `audit_logs.request_id`. Use it to correlate log lines, not
-  as evidence. #24 makes the audit id server-generated.
+- **`audit_logs.request_id` is always server-generated** (#24). It is the `generateId()` value
+  `src/app.ts` sets for every request, the same id as the response's `x-request-id`, so a caller
+  cannot choose it or reuse another request's. A caller's own `x-request-id` appears only as
+  `clientRequestId` on the request log line, never in an audit row. Rows written before #24 may
+  hold client-chosen ids; they are dev and test data only.
 - **Lockout detection.** The lockout counter is written with `adapter.incrementOne`, which fires
   no hooks. `hooks.before` reads the challenge's user from the signed `two_factor` cookie with
   Better Auth's own helpers (`createAuthCookie`, `getSignedCookie`, `findVerificationValue`) and

@@ -10,7 +10,7 @@ import { type AppContainer, createContainer } from '../composition/container.js'
 import { resetLocalDatabase } from '../db/reset-schema.js';
 import { user } from '../db/schema.js';
 import { loadEnv } from '../shared/env.js';
-import { generateId } from '../shared/id.js';
+import { generateId, isUuidV7 } from '../shared/id.js';
 import type { EmailMessage, MailerPort } from '../shared/ports.js';
 import { openTestDatabase, type TestDatabase } from './database.js';
 
@@ -100,7 +100,9 @@ describe('composition root against PostgreSQL', () => {
       });
 
       expect(res.status).toBe(503);
-      expect(res.headers.get('x-request-id')).toBe('closed-pool-req-1');
+      // The server's own id, never the caller's (#24).
+      const requestId = res.headers.get('x-request-id');
+      expect(requestId && isUuidV7(requestId)).toBe(true);
       const json = (await res.json()) as Record<string, unknown>;
       expect(json).not.toHaveProperty('error');
       expect(HealthUnavailableResponseSchema.parse(json)).toMatchObject({

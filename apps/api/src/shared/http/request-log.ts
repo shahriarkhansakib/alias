@@ -20,7 +20,13 @@ export function redactSensitivePath(path: string): string {
 }
 
 export interface RequestLogInput {
+  /** The server's id for this request (`generateId()`). */
   requestId: string;
+  /**
+   * The caller's own `x-request-id`, when it passed `parseClientRequestId`. For correlating logs
+   * only; never trusted, never in `audit_logs`.
+   */
+  clientRequestId?: string | null;
   method: string;
   /** The request path without the query string (Hono's `c.req.path`). */
   path: string;
@@ -28,7 +34,15 @@ export interface RequestLogInput {
   durationMs: number;
 }
 
-/** The fields of the one "HTTP request completed" line `app.ts` logs per request. */
+/**
+ * The fields of the one "HTTP request completed" line `app.ts` logs per request.
+ * `clientRequestId` is present only when the caller sent a valid one.
+ */
 export function requestLogFields(input: RequestLogInput): RequestLogInput {
-  return { ...input, path: redactSensitivePath(input.path) };
+  const { clientRequestId, ...rest } = input;
+  return {
+    ...rest,
+    ...(clientRequestId ? { clientRequestId } : {}),
+    path: redactSensitivePath(input.path),
+  };
 }
