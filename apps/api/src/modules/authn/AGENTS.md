@@ -296,7 +296,6 @@ the shared `AuditLogPort`. Every row has `targetType: 'user'` and the request's 
   `session.ip_address` with the same `getIP`, so since #20 it holds the visitor's real IP in
   production (it was `null` before). Together with the Google ID token below and the emails in
   `platform-admin`'s audit rows, it needs a retention rule.
-
 - Password sign-in has no per-account lockout, only the per-IP limits above, so guessing spread
   over many IPs never hits a limit. Planned in #23.
 - The Google ID token (email, name, picture, `sub`) is stored in plain text in
