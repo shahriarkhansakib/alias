@@ -258,7 +258,9 @@ the shared `AuditLogPort`. Every row has `targetType: 'user'` and the request's 
   can both see the transition). That deviates on purpose from "exactly one row": for a security
   event, a duplicate is better than a miss.
 - A Google sign-up of a new user is not a link: `user.create.after` marks the user in the
-  request state, and `account.create.after` skips that user's account.
+  request state, and `account.create.after` skips that user's account. That hook writes no row,
+  so a failure in it is logged as `authn.internal.user_created` (`AUTHN_AUDIT_LOG_LABELS`), never
+  as an audit action.
 - A refused implicit link does not know its user (finding it would mean reading the Google
   profile), so `targetId` is `null`.
 - Disabling 2FA reads the previous value from `context.context.session.user`, which is loaded

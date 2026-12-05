@@ -32,6 +32,19 @@ export function currentAuthRequestState(): AuthRequestState | undefined {
   return authRequestStorage.getStore();
 }
 
+/**
+ * Log labels for hook bodies that run in `record` but write no audit row, so a failure there is
+ * not logged as one of the audit actions. Never an `audit_logs.action` value.
+ */
+export const AUTHN_AUDIT_LOG_LABELS = {
+  userCreated: 'authn.internal.user_created',
+} as const;
+
+/** What a failure is logged as: the audit action, or an internal label. */
+export type AuthAuditLogLabel =
+  | AuthnAuditAction
+  | (typeof AUTHN_AUDIT_LOG_LABELS)[keyof typeof AUTHN_AUDIT_LOG_LABELS];
+
 export interface AuthAuditRecorder {
   /**
    * Runs `build` and appends the event it returns (nothing when it returns `null`). Never
@@ -39,7 +52,7 @@ export interface AuthAuditRecorder {
    * data, so the auth flow it observes always answers as it would without auditing.
    */
   record(
-    action: AuthnAuditAction,
+    action: AuthAuditLogLabel,
     build: () => AuthnAuditEvent | null | Promise<AuthnAuditEvent | null>,
   ): Promise<void>;
 }

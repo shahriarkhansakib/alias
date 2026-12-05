@@ -3,6 +3,7 @@ import type { AuditLogEntry, AuditLogPort } from '../../../shared/audit.js';
 import type { Logger } from '../../../shared/logger.js';
 import { AUTHN_AUDIT_ACTIONS, type AuthnAuditEvent } from '../domain/audit-events.js';
 import {
+  AUTHN_AUDIT_LOG_LABELS,
   createAuthAuditRecorder,
   currentAuthRequestState,
   runWithAuthRequestState,
@@ -133,6 +134,19 @@ describe('createAuthAuditRecorder', () => {
         },
         'Failed to record auth audit event',
       );
+    });
+
+    it('logs an internal label, not an audit action, for a hook that writes no row', async () => {
+      const { entries, auditLog } = capturingAuditLog();
+      const { logger, error } = fakeLogger();
+      const recorder = createAuthAuditRecorder({ auditLog, logger });
+
+      await recorder.record(AUTHN_AUDIT_LOG_LABELS.userCreated, () => {
+        throw new TypeError('cannot read properties of undefined');
+      });
+
+      expect(entries).toEqual([]);
+      expect(error.mock.calls[0]?.[0]).toMatchObject({ action: 'authn.internal.user_created' });
     });
 
     it('logs and resolves when the builder itself throws or rejects', async () => {

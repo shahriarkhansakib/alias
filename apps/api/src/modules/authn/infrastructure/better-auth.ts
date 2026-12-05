@@ -9,7 +9,11 @@ import { generateId } from '../../../shared/id.js';
 import type { Logger } from '../../../shared/logger.js';
 import type { EmailMessage, MailerPort } from '../../../shared/ports.js';
 import { AUTHN_AUDIT_ACTIONS } from '../domain/audit-events.js';
-import { createAuthAuditRecorder, currentAuthRequestState } from './auth-audit.js';
+import {
+  AUTHN_AUDIT_LOG_LABELS,
+  createAuthAuditRecorder,
+  currentAuthRequestState,
+} from './auth-audit.js';
 import { authnSchema, twoFactor as twoFactorTable } from './schema.js';
 
 export interface BetterAuthConfig {
@@ -80,9 +84,13 @@ const LINK_REFUSED_LOG_MESSAGE = 'account_not_linked';
 export function createBetterAuth(config: BetterAuthConfig) {
   const isProduction = config.nodeEnv === 'production';
   const audit = createAuthAuditRecorder({ auditLog: config.auditLog, logger: config.logger });
-  const googleEnabled = Boolean(config.googleClientId && config.googleClientSecret);
+  /** Google sign-in, on only when both client variables are set. */
+  const google =
+    config.googleClientId && config.googleClientSecret
+      ? { clientId: config.googleClientId, clientSecret: config.googleClientSecret }
+      : undefined;
   /** The social providers that are configured: the only ones a callback can really refuse. */
-  const socialProviderIds: ReadonlySet<string> = new Set(googleEnabled ? ['google'] : []);
+  const socialProviderIds: ReadonlySet<string> = new Set(google ? ['google'] : []);
 
   /** Whether the user's 2FA is locked right now (`two_factor.locked_until` in the future). */
   async function isTwoFactorLocked(userId: string): Promise<boolean> {
@@ -208,15 +216,7 @@ export function createBetterAuth(config: BetterAuthConfig) {
         });
       },
     },
-    socialProviders:
-      googleEnabled && config.googleClientId && config.googleClientSecret
-        ? {
-            google: {
-              clientId: config.googleClientId,
-              clientSecret: config.googleClientSecret,
-            },
-          }
-        : undefined,
+    socialProviders: google ? { google } : undefined,
     // Errors Better Auth cannot send to the caller's `errorCallbackURL` (a Google callback with
     // no or a bad `state`, account-linking failures) and its own `/api/auth/error` page redirect
     // to the web login page, which maps `?error=` to fixed text. Without this, development renders
@@ -248,7 +248,7 @@ export function createBetterAuth(config: BetterAuthConfig) {
           async after(user) {
             // A user's first account in the same request is a sign-up, not a link. Not an audit
             // row, but it runs in `record` too, so nothing here can throw into Better Auth.
-            await audit.record(AUTHN_AUDIT_ACTIONS.oauthLinked, () => {
+            await audit.record(AUTHN_AUDIT_LOG_LABELS.userCreated, () => {
               if (user?.id) currentAuthRequestState()?.createdUserIds.add(user.id);
               return null;
             });
