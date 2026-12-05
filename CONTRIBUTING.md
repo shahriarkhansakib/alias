@@ -81,7 +81,7 @@ finds them. Run `pnpm agents:sync` after editing them.
   `--no-verify`, reading `.env` files, and discarding uncommitted or unreachable work:
   `git switch --discard-changes`/`-f`, `git branch -D`/`-f`/`-M`/`-C`, `git checkout`,
   `git checkout-index`, `git read-tree`, `git update-ref`, `git restore --worktree`/`-W`/`.`,
-  `git clean -f`, `git stash drop`/`clear`, `git reflog expire`/`delete`, `git prune`,
+  `git clean -f`, `git stash drop`/`clear`, `git reflog expire`/`delete`/`drop`, `git prune`,
   `git gc --prune`), and the `scripts/agent-guard.mjs` hook catches variants the deny rules miss
   (reordered flags, `&&` chains, `bash -c`, `$(...)`, `gh api .../merge`) and what they cannot
   express (any `git restore` without `--staged`, `git clean` other than a dry run, `git reflog`
