@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeDatabaseError } from './connection-error.js';
+import { databaseErrorCode, describeDatabaseError } from './connection-error.js';
 
 const URL_LOCAL = 'postgresql://alias:secret-password@localhost:5432/alias';
 
@@ -85,6 +85,20 @@ describe('describeDatabaseError', () => {
       expect(
         describeDatabaseError(single, 'postgresql://alias@127.0.0.1:5432/alias'),
       ).not.toContain('tried');
+    });
+
+    it('leaves the local-development hint out with { hint: false }', () => {
+      for (const error of [refused(), pgError('ETIMEDOUT', 'timeout')]) {
+        const text = describeDatabaseError(error, URL_LOCAL, { hint: false });
+        expect(text).toMatch(/\((ECONNREFUSED|ETIMEDOUT)\)\.$/);
+        expect(text).not.toContain('docker compose');
+      }
+    });
+
+    it('databaseErrorCode finds the code in a wrapped AggregateError, and is undefined without one', () => {
+      expect(databaseErrorCode(new Error('wrapped', { cause: refused() }))).toBe('ECONNREFUSED');
+      expect(databaseErrorCode(new Error('no code'))).toBeUndefined();
+      expect(databaseErrorCode('plain string')).toBeUndefined();
     });
 
     it('survives a cause cycle', () => {

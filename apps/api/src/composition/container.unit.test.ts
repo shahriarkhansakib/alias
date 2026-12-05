@@ -1,3 +1,4 @@
+import { HealthUnavailableResponseSchema } from '@alias/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApiApp } from '../app.js';
 import * as authnBarrel from '../modules/authn/index.js';
@@ -135,21 +136,20 @@ describe('createContainer', () => {
       expect(() => build(testEnv())).not.toThrow();
     });
 
-    it("answers GET /health with today's 500 INTERNAL_ERROR envelope when the database is unreachable", async () => {
+    it('answers GET /health with 503 and the unavailable body when the database is unreachable', async () => {
       const { app } = createApiApp(build(testEnv()));
 
       const res = await app.request('/health', {
         headers: { 'x-request-id': 'health-check-req-1' },
       });
 
-      expect(res.status).toBe(500);
+      expect(res.status).toBe(503);
       expect(res.headers.get('x-request-id')).toBe('health-check-req-1');
-      expect(await res.json()).toEqual({
-        error: {
-          code: 'INTERNAL_ERROR',
-          message: 'Internal server error',
-          requestId: 'health-check-req-1',
-        },
+      const body = HealthUnavailableResponseSchema.parse(await res.json());
+      expect(body).toMatchObject({
+        status: 'unavailable',
+        service: 'alias-api',
+        database: 'disconnected',
       });
     });
   });
