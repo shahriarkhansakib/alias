@@ -78,11 +78,13 @@ finds them. Run `pnpm agents:sync` after editing them.
   Antigravity or other tools, go through `.agents/skills/task/review-checklist.md` by hand.
 - **Guardrails.** In Claude Code, `.claude/settings.json` denies the forbidden commands (merge,
   ready, approve, force-push, rebase, `reset --hard`, pushing to `main`, deleting remote branches,
-  discarding local work with `git switch --discard-changes`/`-f` or `git branch -D`/`-f`/`-M`/`-C`,
-  `--no-verify`, reading `.env`
-  files), and the `scripts/agent-guard.mjs` hook catches variants the deny rules miss (reordered
-  flags, `&&` chains, `bash -c`, `$(...)`, `gh api .../merge`). Agent commits and PRs carry no AI
-  attribution (`attribution` in the same file).
+  `--no-verify`, reading `.env` files, and discarding uncommitted or unreachable work:
+  `git switch --discard-changes`/`-f`, `git branch -D`/`-f`/`-M`/`-C`, `git checkout`,
+  `git checkout-index`, `git read-tree`, `git update-ref`, `git restore` without `--staged`,
+  `git clean -f`, `git stash drop`/`clear`, `git reflog expire`/`delete`, `git prune`,
+  `git gc --prune`), and the `scripts/agent-guard.mjs` hook catches variants the deny rules miss
+  (reordered flags, `&&` chains, `bash -c`, `$(...)`, `gh api .../merge`). Agent commits and PRs
+  carry no AI attribution (`attribution` in the same file).
 
 These guardrails are a **best-effort speed bump, not a security boundary**: a git alias, a script,
 or a command written another way can get around them. **The real enforcement is the GitHub

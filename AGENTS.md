@@ -147,10 +147,21 @@ Human contributors: see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 Never merge a PR (including through `gh api`), never approve one, never mark a PR ready for
 review, never push to `main`, never force-push (including `+refspec`), never rebase, never
-`git reset --hard`, never discard local work (`git switch --discard-changes` / `-f`,
-`git branch -D` / `-f` / `-M` / `-C`), never delete remote branches, never skip hooks
-(`--no-verify`, `-n`), and
+`git reset --hard`, never delete remote branches, never skip hooks (`--no-verify`, `-n`), and
 never read `.env*` files other than `.env.example`. Only the owner merges.
+
+Never discard uncommitted or unreachable work:
+
+- no `git switch --discard-changes` / `-f`, no `git branch -D` / `-f` / `-M` / `-C`;
+- no `git checkout`, `git checkout-index`, `git read-tree` or `git update-ref`, in any form;
+- no `git restore` except `git restore --staged` (without `--worktree` / `-W`);
+- no `git clean` except a dry run (`-n`), and never with `-f`;
+- no `git stash drop` / `clear`;
+- no `git reflog expire` / `delete`, `git prune` or `git gc --prune` (nor the `gc.pruneExpire` /
+  `gc.reflogExpire` settings): the reflog is how lost commits are recovered.
+
+Use `git switch` to change branches, `git restore --staged` to unstage, and `git stash push` to
+set work aside.
 
 Claude Code backs these with `permissions.deny` in `.claude/settings.json` and the
 `scripts/agent-guard.mjs` `PreToolUse` hook. Both are a **best-effort speed bump**, not a security

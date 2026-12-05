@@ -76,8 +76,14 @@ isolation for shell commands) with the unsandboxed retry turned off.
   `gh pr merge`, `gh pr ready`, `gh pr review … --approve`, `gh api …merge…`, force-pushes
   (`--force`, `-f`, `--mirror`, `+refspec`), pushes to `main`, `git push --delete`/`-d`/`:branch`,
   `--no-verify` on push and commit, `git rebase`, `git pull --rebase`, `git reset --hard`,
-  `git switch --discard-changes` / `-f` / `--force`, `git branch -D` / `-f` / `--force`. The hook
-  also blocks `git branch -M` / `-C`. PowerShell rules match without regard to case, so
+  `git switch --discard-changes` / `-f` / `--force`, `git branch -D` / `-f` / `--force`,
+  `git checkout` and `git update-ref` (every form), `git checkout-index…`, `git read-tree…`,
+  `git restore .` / `-- …` / `-W` / `--worktree`, `git clean -f` / `--force` (separate flag),
+  `git stash drop` / `clear`, `git reflog expire` / `delete`, `git prune`, `git gc --prune`. The
+  hook also blocks `git branch -M` / `-C`, and what prefix rules cannot express: `git restore`
+  without `--staged` (a deny rule for plain `git restore <path>` would also deny
+  `git restore --staged`), `-f` inside a `git clean` cluster (`-xdf`), `git clean` without a dry
+  run, and `git -c` / `git config` for `gc.pruneExpire` / `gc.reflogExpire`. PowerShell rules match without regard to case, so
   `PowerShell(git branch -D*)` also denies the safe `git branch -d` from the PowerShell tool
   (checked live); use the Bash tool for it, where rules are case-sensitive.
   For `git commit`, the deny rules match `--no-verify` / `-n` only right after `commit`: a
@@ -110,6 +116,11 @@ another repository before a bare `git push` (the branch is read from the session
 `push.default` or `remote.<name>.push` settings that were set before the session. **The real
 enforcement is GitHub's `protect-main` ruleset** (PR required, `verify` must pass, squash only,
 linear history, no force push, no deletion, no bypass).
+
+The hook blocks the discarding git commands we know of. Git has many plumbing commands that write
+refs or the working tree (#16 found `update-ref`, `checkout-index` and `read-tree`), so a denylist
+will keep finding new ones; an allowlist of git subcommands for agents is the stronger design if
+this list keeps growing.
 
 ## What each tool reads
 
