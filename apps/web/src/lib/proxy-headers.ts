@@ -1,4 +1,4 @@
-import { isIP } from 'node:net';
+import { z } from 'zod';
 
 /**
  * Request headers the `/api/*` proxy passes to the API as they are. `x-forwarded-for` is not one:
@@ -32,11 +32,15 @@ export type UpstreamHeaders =
   | { ok: true; headers: Headers; clientIpMissing: boolean }
   | { ok: false; reason: 'proxy-secret-missing' };
 
-/** One IPv4 or IPv6 address, without an IPv6 zone id (`%eth0`, which the API rejects); else null. */
+// The same check as the API (`modules/authn/infrastructure/client-ip.ts`) and Better Auth's
+// `isValidIP`, so an IP sent here is never rejected there. No lists, ports or IPv6 zone ids.
+const ipSchema = z.union([z.ipv4(), z.ipv6()]);
+
+/** One IPv4 or IPv6 address (surrounding whitespace trimmed), else null. */
 export function parseSingleIp(value: string | null): string | null {
   const trimmed = value?.trim();
-  if (!trimmed || trimmed.includes('%')) return null;
-  return isIP(trimmed) === 0 ? null : trimmed;
+  if (!trimmed) return null;
+  return ipSchema.safeParse(trimmed).success ? trimmed : null;
 }
 
 /**

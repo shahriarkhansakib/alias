@@ -4,8 +4,8 @@ import type { Logger } from '../../../shared/logger.js';
 
 /**
  * The header Better Auth reads the client IP from (`advanced.ipAddress.ipAddressHeaders`). The
- * web proxy sends it; `prepareAuthRequest` always rewrites it, so Better Auth only ever sees a
- * value we resolved.
+ * web proxy sends it; the guard from `createClientIpGuard` always rewrites it
+ * (`withResolvedClientIp`), so Better Auth only ever sees a value we resolved.
  */
 export const CLIENT_IP_HEADER = 'x-alias-client-ip';
 /** Proves a request comes from our web proxy (`API_PROXY_SECRET`). Never reaches Better Auth. */

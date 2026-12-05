@@ -12,9 +12,15 @@ const SIGN_IN_MAX = 10;
 
 type ApiApp = ReturnType<typeof createApiApp>['app'];
 
-/** A fresh documentation-range IPv4 (RFC 5737), so persisted buckets from other runs never match. */
+/**
+ * Distinct documentation-range IPv4 addresses (RFC 5737), one per call: buckets persist in the
+ * database for the whole run, so two tests must never draw the same address. The random start
+ * only varies the addresses between runs.
+ */
+let nextHost = randomInt(1, 100);
 function randomIpv4(): string {
-  return `203.0.113.${randomInt(1, 255)}`;
+  nextHost += 1;
+  return `203.0.113.${nextHost}`;
 }
 
 /** A documentation-range IPv6 (RFC 3849) in its own random /64, the unit Better Auth keys on. */

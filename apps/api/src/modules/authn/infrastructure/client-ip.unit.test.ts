@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { Logger } from '../../../shared/logger.js';
 import {
@@ -11,8 +12,8 @@ import {
   withResolvedClientIp,
 } from './client-ip.js';
 
-/** A test-only value (not a real key), as long as production requires. */
-const SECRET = 'test-proxy-secret-that-is-at-least-32-chars';
+// Random per run: never a hard-coded secret, even in tests.
+const SECRET = randomBytes(32).toString('hex');
 const CLIENT = '203.0.113.10';
 const RAILWAY_EDGE = '198.51.100.7';
 

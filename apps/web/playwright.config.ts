@@ -22,8 +22,10 @@ const apiPort = Number(new URL(apiInternalUrl).port || '4100');
 const webOrigin = `http://localhost:${webPort}`;
 
 // The web server runs with NODE_ENV=production, so its proxy requires API_PROXY_SECRET. A fresh
-// random value per run, shared by both servers, sends every E2E flow through the real secret
-// path. Kept in process.env so worker processes, which load this file again, see the same value.
+// random value per run is shared by both servers. Kept in process.env so worker processes, which
+// load this file again, see the same value. With `x-real-ip` below (what Vercel sets in
+// production), every E2E auth request takes the API's `source: proxy` path.
+// Rate limits are off in E2E, so one shared address is fine.
 process.env.E2E_API_PROXY_SECRET ??= randomBytes(32).toString('hex');
 const apiProxySecret = process.env.E2E_API_PROXY_SECRET;
 
@@ -39,6 +41,7 @@ export default defineConfig({
   use: {
     baseURL: webOrigin,
     trace: 'on-first-retry',
+    extraHTTPHeaders: { 'x-real-ip': '127.0.0.1' },
   },
   projects: [
     {
