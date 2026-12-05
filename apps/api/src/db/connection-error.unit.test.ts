@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { databaseErrorCode, describeDatabaseError } from './connection-error.js';
+import {
+  DATABASE_UNAVAILABLE_MESSAGES,
+  databaseErrorCode,
+  describeDatabaseError,
+  isDatabaseUnavailableError,
+} from './connection-error.js';
 
 const URL_LOCAL = 'postgresql://alias:secret-password@localhost:5432/alias';
 
@@ -154,6 +159,81 @@ describe('databaseErrorCode', () => {
       expect(databaseErrorCode(new Error('no code'))).toBeUndefined();
       expect(databaseErrorCode('plain string')).toBeUndefined();
       expect(databaseErrorCode(null)).toBeUndefined();
+    });
+  });
+});
+
+describe('isDatabaseUnavailableError', () => {
+  /** Drizzle wraps a failed query in an error whose `cause` is the driver's error. */
+  function drizzleWrapped(cause: unknown): Error {
+    return new Error('Failed query: select 1\nparams: ', { cause });
+  }
+
+  describe('happy paths', () => {
+    it.each(Object.entries(DATABASE_UNAVAILABLE_MESSAGES))(
+      'matches the driver message %s',
+      (_name, message) => {
+        expect(isDatabaseUnavailableError(new Error(message))).toBe(true);
+      },
+    );
+
+    it.each([
+      'ECONNREFUSED',
+      'ECONNRESET',
+      'ETIMEDOUT',
+      'EPIPE',
+      '57014',
+      '57P01',
+      '57P02',
+      '57P03',
+    ])('matches the code %s', (code) => {
+      expect(isDatabaseUnavailableError(pgError(code, 'any message'))).toBe(true);
+    });
+
+    it('matches a refused connection (AggregateError per address)', () => {
+      expect(isDatabaseUnavailableError(refused())).toBe(true);
+    });
+  });
+
+  describe('edge cases', () => {
+    it('matches an unavailable error wrapped by Drizzle', () => {
+      const slotWait = new Error(DATABASE_UNAVAILABLE_MESSAGES.slotWaitTimeout);
+      expect(isDatabaseUnavailableError(drizzleWrapped(slotWait))).toBe(true);
+    });
+
+    it("matches pg-pool's connect timeout through its cause as well", () => {
+      const error = new Error('something else', {
+        cause: new Error(DATABASE_UNAVAILABLE_MESSAGES.connectTimeoutCause),
+      });
+      expect(isDatabaseUnavailableError(error)).toBe(true);
+    });
+
+    it('matches the exact text only, not a message that merely contains it', () => {
+      expect(isDatabaseUnavailableError(new Error('Query read timeout in my own code'))).toBe(
+        false,
+      );
+    });
+
+    it('survives a cause cycle', () => {
+      const a = new Error('a') as Error & { cause?: unknown };
+      const b = new Error('b', { cause: a });
+      a.cause = b;
+      expect(isDatabaseUnavailableError(a)).toBe(false);
+    });
+  });
+
+  describe('error cases', () => {
+    it('does not match a query error such as a unique violation', () => {
+      expect(isDatabaseUnavailableError(drizzleWrapped(pgError('23505', 'duplicate key')))).toBe(
+        false,
+      );
+    });
+
+    it('does not match a plain error, null, undefined or a string', () => {
+      expect(isDatabaseUnavailableError(new Error('boom'))).toBe(false);
+      expect(isDatabaseUnavailableError(null)).toBe(false);
+      expect(isDatabaseUnavailableError(undefined)).toBe(false);
+      expect(isDatabaseUnavailableError('timeout exceeded when trying to connect')).toBe(false);
     });
   });
 });

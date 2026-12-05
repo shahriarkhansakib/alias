@@ -20,16 +20,17 @@ Owns authentication, authorization and the platform admin control plane today. P
 ```
 src/
   app.ts                 createApiApp(container): middleware (request id, then authn's CSRF
-                         middleware on /api/v1/*), auth guards, routers, OpenAPI docs, errors.
-                         Constructs nothing else
+                         middleware on /api/v1/*), auth guards, routers, OpenAPI docs, and
+                         onError (shared/http/error-handler.ts). Constructs nothing else
   health.ts              registerHealthRoute(app, deps): GET /health, 200 or 503, with the ping
                          bounded by HEALTH_PING_TIMEOUT_MS (see "Health check")
   server.ts              loadEnv(), createContainer(env), startup ping, HTTP server, shutdown
   composition/
     container.ts         createContainer(env, overrides?): the composition root (see below)
   db/
-    client.ts            pg pool (connectionTimeoutMillis = DATABASE_CONNECTION_TIMEOUT_MS, 5 s),
-                         Drizzle instance and the UnitOfWork implementation
+    client.ts            createDatabase(url, options?): pg pool with the connect, statement and
+                         query bounds (see "Database timeouts"), Drizzle instance and the
+                         UnitOfWork implementation
     executor.ts          resolveExecutor(db, tx?): the transaction when given, else the database.
                          Every repository uses it. Imports only types (no cycle with schema.ts)
     audit-log-schema.ts  the audit_logs table (shared, owned by no module)
@@ -55,7 +56,8 @@ src/
                          changes anything
     connection-error.ts  describeDatabaseError(): one readable line for connection failures
                          ({ hint: false } drops the docker compose hint for server logs);
-                         databaseErrorCode(): the first code in the error chain
+                         databaseErrorCode(): the first code in the error chain;
+                         isDatabaseUnavailableError(): timeouts and lost connections (503)
   modules/<module>/
     index.ts             the ONLY public entry point of the module
     domain/              pure business rules; no framework, ORM or I/O imports
@@ -82,12 +84,16 @@ src/
     audit.ts             AuditLogEntry, AuditLogPort, AuditRejectedError, runWithRejectionAudit
                          (shared kernel; see "Transactions and audit")
     email/               nodemailer MailerPort adapter
-    http/                createOpenAPIApp(), the Hono AppEnv type, request-log.ts
+    http/                createOpenAPIApp(), the Hono AppEnv type, error-handler.ts
+                         (createErrorHandler: the error envelope, 503 for an unavailable
+                         database), request-log.ts
                          (requestLogFields / redactSensitivePath for the request log line) and
                          request-id.ts (parseClientRequestId: the caller's x-request-id, logged
                          only)
   test/                  integration tests (*.integration.test.ts) and their helpers;
-                         database.ts: openTestDatabase(env), a raw Drizzle handle for tests
+                         database.ts: openTestDatabase(env), a raw Drizzle handle for tests;
+                         black-hole-proxy.ts: a TCP proxy that stops answering, for the
+                         timeout tests
 ```
 
 ## Composition root
@@ -108,7 +114,8 @@ adapters. `createContainer(env, overrides?)` returns a typed `AppContainer`:
 - Nothing connects on construction: the pool is lazy, so a container builds even when Postgres is
   down (`/health` then answers 503 `unavailable`).
 - `overrides` holds only what tests need: `mailer`, `auditLog`, `rateLimitEnabled` (default
-  `AUTH_RATE_LIMIT_ENABLED`) and `defaultRequirePlatformMfa` (default: on, except in development).
+  `AUTH_RATE_LIMIT_ENABLED`), `defaultRequirePlatformMfa` (default: on, except in development)
+  and `database` (shorter bounds or a smaller pool for the timeout tests).
 - **No raw `db` on the container** (decided in #8). Lint boundaries are checked only on imports;
   a Drizzle client on the container would let any route or script reach every table at runtime
   and bypass them. Modules get the client only through their own factories, called here. Tests
@@ -144,9 +151,11 @@ only modules listed there.
 ## Rules
 
 - Validate every request with Zod schemas from `@alias/contracts` via `@hono/zod-openapi`.
-- Throw the `AppError` subclasses from `shared/errors.ts`. `app.ts` turns them into the shared error
-  envelope (`ApiErrorEnvelopeSchema` in `packages/contracts/src/errors.ts`) with a `requestId`;
-  unknown errors become a 500 without a stack trace.
+- Throw the `AppError` subclasses from `shared/errors.ts`. `onError` (`shared/http/error-handler.ts`)
+  turns them into the shared error envelope (`ApiErrorEnvelopeSchema` in
+  `packages/contracts/src/errors.ts`) with a `requestId`. A database that is temporarily
+  unavailable becomes 503 `SERVICE_UNAVAILABLE` (see "Database timeouts"); other unknown errors
+  become a 500 without a stack trace.
 - Authorization is checked on the server: route middleware from `authz` checks the role and
   permission, and use cases check business rules such as the role hierarchy. The web app's checks
   are only for the experience.
@@ -202,25 +211,60 @@ checks and uptime monitors read it. It pings PostgreSQL (`SELECT 1`) and answers
 - **One ping at a time.** Requests that arrive while a ping runs share it; each still gets its own
   2 s answer. A ping that outlives its answer holds a pool slot until the 5 s connect timeout, so
   without sharing, a monitor polling every second on a black-holed host would hold about half the
-  pool with pings alone. A shared ping that lands on a warm socket can still hang as described
-  below; it then holds one slot, not one per request.
-- **Pool connection timeout.** `db/client.ts` sets `connectionTimeoutMillis` to 5 s
-  (`DATABASE_CONNECTION_TIMEOUT_MS`). In `pg-pool` it bounds two waits: opening a new connection,
-  and waiting for a free slot when all 10 clients are busy. So a saturated pool now fails a request
-  after 5 s instead of queueing it, and that error reaches `onError` as **500 `INTERNAL_ERROR`**
-  (mapping it to 503 is #25). The `src/db/` scripts (`migrate.ts`,
-  `reset-schema.ts`, the seeds) share `createDatabase` and get the same bound; it covers
-  connecting only, so long migrations are unaffected.
-- **What it does not fix: a hang on a warm connection.** `connectionTimeoutMillis` bounds only
-  *getting* a connection. The pool keeps idle clients for 10 s, so under steady traffic most
-  queries reuse an open socket. When the host starts dropping packets, a query on that socket
-  waits until the kernel gives up on TCP retransmission, which is many minutes on Linux. `/health`
-  still answers 503 at 2 s, but requests already holding a client hang and keep their slots; once
-  all 10 are stuck, new requests fail after the 5 s slot wait. The end state is "fast failures
-  after a short pile-up", not "every request fails fast". A query bound (`query_timeout` or
-  `statement_timeout`) is #25.
+  pool with pings alone. A shared ping that lands on a warm socket to a host that stopped
+  answering holds one slot until the 12 s query bound (see "Database timeouts"), not one per
+  request.
+- **Bounded queries.** `/health` uses the same pool as every request, so it gets the bounds in
+  "Database timeouts" too; its own 2 s race answers first.
 - Out of scope for now: separate liveness and readiness endpoints, and the health of SMTP or other
   dependencies.
+
+## Database timeouts
+
+`db/client.ts` bounds every wait on the database, so a database that stops answering, or a pool
+that is full, fails a request quickly with **503 `SERVICE_UNAVAILABLE`** (#25). All are internal
+constants, no env vars:
+
+| Bound | Value | What it covers |
+| --- | --- | --- |
+| `connectionTimeoutMillis` (`DATABASE_CONNECTION_TIMEOUT_MS`) | 5 s | Opening a connection, and waiting for a free slot when all 10 are busy (`pg-pool`) |
+| `statement_timeout` (`DATABASE_STATEMENT_TIMEOUT_MS`) | 10 s | Server side, per statement. Postgres cancels with `57014`; the connection stays usable |
+| `query_timeout` (`DATABASE_QUERY_TIMEOUT_MS`) | 12 s | Client side, per query. Fires only when the server stopped answering (packets dropped on an open socket) |
+
+- **Client bound above the server's.** On a reachable server the server's clean cancel always
+  wins, so a healthy connection is never thrown away.
+- **A client-side timeout closes the socket.** `pg` rejects the query but keeps a sent query as
+  the active one on that socket, so everything queued behind it (Drizzle's `rollback`) would wait.
+  The pool's client class (`BoundedClient`) closes the socket and hands itself back to the pool
+  with the error: the slot is freed even when the caller never releases it (Drizzle's
+  `transaction()` runs `begin` outside its try/finally; Better Auth's adapter uses it too). It
+  handles the `error` event the closed socket causes, so a checked-out client with no listener
+  never crashes the process. This relies on two `pg` internals (`connection.stream`, `release`
+  on a checked-out client); `db/client.unit.test.ts` and `test/database-timeouts.integration.test.ts`
+  pin them, so a `pg` upgrade that changes them fails loudly.
+- **503, not 500.** `isDatabaseUnavailableError` (`db/connection-error.ts`) matches, anywhere in the
+  cause / AggregateError chain: the `pg-pool` slot-wait and connect timeouts, `Query read timeout`,
+  a lost or closed connection (`Connection terminated…`, `… is not queryable`, which is what a
+  failed `rollback` throws), the codes `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EPIPE`, and
+  Postgres's `57014`, `57P01`–`57P03`. Driver messages carry no code, so they are matched by exact
+  text (`DATABASE_UNAVAILABLE_MESSAGES`). `onError` answers these with the error envelope and logs
+  them at `warn` with `requestId`, `code` and `reason` (never the connection string). No
+  `Retry-After` header.
+- **Idle client failures are logged, not fatal.** The pool's `error` event (an idle client ended
+  by a Postgres restart) is logged at `warn`; without a listener Node would exit.
+- **Lock waits count too.** `statement_timeout` is per connection, so it also bounds a lock wait:
+  a `runWithAdvisoryLock` caller (the `super_admin` bootstrap) that waits more than 10 s gets
+  `57014`, so 503, instead of waiting on.
+- **Per statement, not per transaction.** A transaction of N statements can take up to N × 10 s.
+  `idle_in_transaction_session_timeout` and a per-transaction bound are not set.
+- **Scripts get no query bound.** `migrate.ts`, `reset-schema.ts` and `local-services.ts`
+  (`withDatabase`, `waitForPostgres`; used by `up.ts` and `rebuild.ts`) pass
+  `{ queryTimeouts: 'none' }`, so a long migration or seed is never cut off. They keep the 5 s
+  connect timeout. `scripts/bootstrap-admin.ts` builds through the container and gets the request
+  bounds.
+- **Not covered: `/api/auth/*`.** Better Auth's handler turns its own errors into a 500 Response
+  before `onError` sees them, so a timeout there still answers 500 (follow-up issue). Session
+  checks in `requireAuth` call Better Auth directly and do answer 503.
 
 ## Running and logging
 

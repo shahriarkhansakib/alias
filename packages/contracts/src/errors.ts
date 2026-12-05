@@ -8,6 +8,8 @@ export const ErrorCodeSchema = z.enum([
   'CONFLICT',
   'RATE_LIMITED',
   'INTERNAL_ERROR',
+  // 503: the database is temporarily unavailable (pool or query timeout, lost connection).
+  'SERVICE_UNAVAILABLE',
   'PLATFORM_MFA_REQUIRED',
   'PLATFORM_ADMIN_CUSTOMER_ACCESS_DENIED',
   'SUPER_ADMIN_ALREADY_EXISTS',

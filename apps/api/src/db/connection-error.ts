@@ -114,3 +114,60 @@ export function describeDatabaseError(
     }
   }
 }
+
+/**
+ * Error messages from `pg` and `pg-pool` that mean "the database is temporarily unavailable".
+ * They carry no `code`, so they are matched by exact text; `connection-error.unit.test.ts` and
+ * `database-timeouts.integration.test.ts` pin them against the installed driver.
+ */
+export const DATABASE_UNAVAILABLE_MESSAGES = {
+  /** `pg-pool`: waited `connectionTimeoutMillis` for a free pool slot. */
+  slotWaitTimeout: 'timeout exceeded when trying to connect',
+  /** `pg-pool`: a new connection was not up within `connectionTimeoutMillis`. */
+  connectTimeout: 'Connection terminated due to connection timeout',
+  /** `pg`: the cause of `connectTimeout`. */
+  connectTimeoutCause: 'timeout expired',
+  /** `pg`: `query_timeout` fired (the server stopped answering). */
+  queryReadTimeout: 'Query read timeout',
+  /** `pg`: the socket closed under an open connection. */
+  terminatedUnexpectedly: 'Connection terminated unexpectedly',
+  /** `pg`: a query queued on a client whose socket was closed (e.g. Drizzle's `rollback`). */
+  terminated: 'Connection terminated',
+  /** `pg`: a query on a client after its socket failed. */
+  notQueryableAfterError: 'Client has encountered a connection error and is not queryable',
+  /** `pg`: a query on a client that is ending. */
+  notQueryableClosed: 'Client was closed and is not queryable',
+} as const;
+
+const UNAVAILABLE_MESSAGE_SET: ReadonlySet<string> = new Set(
+  Object.values(DATABASE_UNAVAILABLE_MESSAGES),
+);
+
+/**
+ * Codes that mean the same: socket-level failures, and Postgres's own
+ * `57014` query_canceled (statement_timeout), `57P01` admin_shutdown, `57P02` crash_shutdown,
+ * `57P03` cannot_connect_now.
+ */
+const UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EPIPE',
+  '57014',
+  '57P01',
+  '57P02',
+  '57P03',
+]);
+
+/**
+ * True when the error, anywhere in its cause / AggregateError chain, says the database is
+ * temporarily unavailable: a connect or pool-slot timeout, a query bound, or a lost connection.
+ * `onError` answers these with 503 `SERVICE_UNAVAILABLE` instead of 500.
+ */
+export function isDatabaseUnavailableError(error: unknown): boolean {
+  return flatten(error).some(
+    (e) =>
+      (typeof e.code === 'string' && UNAVAILABLE_CODES.has(e.code)) ||
+      (typeof e.message === 'string' && UNAVAILABLE_MESSAGE_SET.has(e.message)),
+  );
+}

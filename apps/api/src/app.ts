@@ -1,5 +1,4 @@
 import { Scalar } from '@scalar/hono-api-reference';
-import { HTTPException } from 'hono/http-exception';
 import type { AppContainer } from './composition/container.js';
 import { registerHealthRoute } from './health.js';
 import {
@@ -13,7 +12,7 @@ import {
   createRequirePlatformPermissionMiddleware,
 } from './modules/authz/index.js';
 import { createPlatformAdminRouter } from './modules/platform-admin/index.js';
-import { AppError } from './shared/errors.js';
+import { createErrorHandler } from './shared/http/error-handler.js';
 import { createOpenAPIApp } from './shared/http/openapi.js';
 import { parseClientRequestId } from './shared/http/request-id.js';
 import { requestLogFields } from './shared/http/request-log.js';
@@ -123,66 +122,7 @@ export function createApiApp(container: AppContainer) {
     );
   });
 
-  app.onError((error, c) => {
-    const requestId = c.get('requestId') ?? generateId();
-
-    if (error instanceof AppError) {
-      if (error.statusCode >= 500) {
-        logger.error({ err: error, requestId }, error.message);
-      }
-      return c.json(
-        {
-          error: {
-            code: error.code,
-            message: error.message,
-            ...(error.details ? { details: error.details } : {}),
-            requestId,
-          },
-        },
-        error.statusCode as 400 | 401 | 403 | 404 | 409 | 429 | 500,
-      );
-    }
-
-    if (error instanceof HTTPException) {
-      const status = error.status;
-      const code =
-        status === 400
-          ? 'VALIDATION_ERROR'
-          : status === 401
-            ? 'UNAUTHORIZED'
-            : status === 403
-              ? 'FORBIDDEN'
-              : status === 404
-                ? 'NOT_FOUND'
-                : status === 409
-                  ? 'CONFLICT'
-                  : status === 429
-                    ? 'RATE_LIMITED'
-                    : 'INTERNAL_ERROR';
-      return c.json(
-        {
-          error: {
-            code,
-            message: error.message || 'HTTP request failed',
-            requestId,
-          },
-        },
-        status,
-      );
-    }
-
-    logger.error({ err: error, requestId }, 'Unhandled server error');
-    return c.json(
-      {
-        error: {
-          code: 'INTERNAL_ERROR' as const,
-          message: 'Internal server error',
-          requestId,
-        },
-      },
-      500,
-    );
-  });
+  app.onError(createErrorHandler({ logger, databaseUrl: env.databaseUrl }));
 
   return { app };
 }
