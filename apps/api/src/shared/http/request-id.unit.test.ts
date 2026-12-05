@@ -4,7 +4,7 @@ import { parseClientRequestId } from './request-id.js';
 describe('parseClientRequestId', () => {
   describe('happy paths', () => {
     it('returns a valid id as it is', () => {
-      expect(parseClientRequestId('vercel-req_12345678')).toBe('vercel-req_12345678');
+      expect(parseClientRequestId('client-req_12345678')).toBe('client-req_12345678');
     });
   });
 

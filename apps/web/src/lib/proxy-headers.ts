@@ -3,8 +3,8 @@ import { z } from 'zod';
 /**
  * Request headers the `/api/*` proxy passes to the API as they are. `x-forwarded-for` is not one:
  * the API never reads it. The client IP travels in `x-alias-client-ip`, which the proxy sets
- * itself (see `buildUpstreamHeaders`). `x-request-id` passes so a browser's or Vercel's id reaches
- * the API's request log as `clientRequestId`; the API never uses it as its own request id.
+ * itself (see `buildUpstreamHeaders`). `x-request-id` passes so a caller's own id reaches the API's
+ * request log as `clientRequestId`; the API never uses it as its own request id.
  */
 export const ALLOWED_FORWARD_HEADERS = [
   'accept',

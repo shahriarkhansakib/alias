@@ -42,7 +42,9 @@ describe('request ids: server-generated, client id only in the log line', () => 
     await resetLocalDatabase(env.databaseUrl);
     container = createContainer(env, { mailer });
     database = openTestDatabase(env);
-    // The request line is logged by app.ts through this logger; keep it in memory.
+    // The request line is logged by app.ts through this logger; keep it in memory. A bare pino on
+    // purpose, without the app's REDACT_PATHS: the request line holds no personal data, and the
+    // error cases check the raw line itself.
     const logger = pino({ level: 'info' }, { write: (line: string) => rawLogs.push(line) });
     app = createApiApp({ ...container, logger }).app;
   });
