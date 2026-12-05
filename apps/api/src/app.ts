@@ -1,8 +1,7 @@
-import { ApiErrorEnvelopeSchema, HealthResponseSchema } from '@alias/contracts';
-import { createRoute } from '@hono/zod-openapi';
 import { Scalar } from '@scalar/hono-api-reference';
 import { HTTPException } from 'hono/http-exception';
 import type { AppContainer } from './composition/container.js';
+import { registerHealthRoute } from './health.js';
 import {
   createAuthRouter,
   createCsrfOriginMiddleware,
@@ -18,31 +17,6 @@ import { AppError } from './shared/errors.js';
 import { createOpenAPIApp } from './shared/http/openapi.js';
 import { requestLogFields } from './shared/http/request-log.js';
 import { generateId } from './shared/id.js';
-
-const healthRoute = createRoute({
-  method: 'get',
-  path: '/health',
-  tags: ['System'],
-  summary: 'API and PostgreSQL readiness check',
-  responses: {
-    200: {
-      description: 'Service is healthy',
-      content: {
-        'application/json': {
-          schema: HealthResponseSchema,
-        },
-      },
-    },
-    500: {
-      description: 'Database check failed',
-      content: {
-        'application/json': {
-          schema: ApiErrorEnvelopeSchema,
-        },
-      },
-    },
-  },
-});
 
 /**
  * Builds the HTTP app from a container: middleware, routes, OpenAPI docs and error handling.
@@ -82,17 +56,10 @@ export function createApiApp(container: AppContainer) {
   // After request id and logging, so a CSRF rejection keeps its requestId and is logged.
   app.use('/api/v1/*', createCsrfOriginMiddleware(env.trustedOrigins));
 
-  app.openapi(healthRoute, async (c) => {
-    await database.ping();
-    return c.json(
-      {
-        status: 'ok' as const,
-        service: 'alias-api' as const,
-        database: 'connected' as const,
-        timestamp: new Date().toISOString(),
-      },
-      200,
-    );
+  registerHealthRoute(app, {
+    ping: () => database.ping(),
+    logger,
+    databaseUrl: env.databaseUrl,
   });
 
   const requireAuth = createRequireAuthMiddleware(authn.sessionResolver);
