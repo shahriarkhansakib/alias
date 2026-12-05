@@ -5,6 +5,7 @@ import type { MailerPort } from '../../shared/ports.js';
 import type { AuthUserLookupPort, SessionResolverPort } from './domain/ports.js';
 import { runWithAuthRequestState } from './infrastructure/auth-audit.js';
 import { createBetterAuth } from './infrastructure/better-auth.js';
+import { createClientIpGuard } from './infrastructure/client-ip.js';
 import { createBetterAuthSessionResolver } from './infrastructure/session-resolver.js';
 import { createDrizzleAuthUserLookup } from './infrastructure/user-lookup-repository.js';
 
@@ -22,7 +23,10 @@ export { createAuthRouter } from './http/routes.js';
 export interface AuthnInfrastructure {
   sessionResolver: SessionResolverPort;
   userLookup: AuthUserLookupPort;
-  /** Better Auth's handler. `requestId` reaches the audit rows the request writes. */
+  /**
+   * Better Auth's handler. Resolves the client IP first (`infrastructure/client-ip.ts`).
+   * `requestId` reaches the audit rows the request writes.
+   */
   handleAuthRequest: (request: Request, context: AuthRequestContext) => Promise<Response>;
 }
 
@@ -43,15 +47,23 @@ export function createAuthnInfrastructure(config: {
   googleClientSecret?: string;
   rateLimitEnabled: boolean;
   auditLog: AuditLogPort;
+  /** `API_PROXY_SECRET`: proves a request comes from the web proxy. Optional outside production. */
+  proxySecret?: string;
 }): AuthnInfrastructure {
   const auth = createBetterAuth(config);
   const sessionResolver = createBetterAuthSessionResolver(auth);
   const userLookup = createDrizzleAuthUserLookup(config.db);
+  const prepareAuthRequest = createClientIpGuard({
+    proxySecret: config.proxySecret,
+    logger: config.logger,
+  });
 
   return {
     sessionResolver,
     userLookup,
     handleAuthRequest: (request, context) =>
-      runWithAuthRequestState(context.requestId, () => auth.handler(request)),
+      runWithAuthRequestState(context.requestId, () =>
+        auth.handler(prepareAuthRequest(request, context.requestId)),
+      ),
   };
 }

@@ -8,12 +8,16 @@ const VALID = {
   BETTER_AUTH_SECRET: 'a-test-secret-that-is-at-least-32-characters-long',
 };
 
-/** The three origin variables production requires, all https. */
+/** A test-only proxy secret (not a real key): 32+ characters, as production requires. */
+const PROXY_SECRET = 'test-proxy-secret-that-is-at-least-32-chars';
+
+/** What production requires beyond VALID: the three https origins and the proxy secret. */
 const PRODUCTION_ORIGINS = {
   NODE_ENV: 'production',
   WEB_ORIGIN: 'https://app.example',
   BETTER_AUTH_URL: 'https://app.example',
   TRUSTED_ORIGINS: 'https://app.example',
+  API_PROXY_SECRET: PROXY_SECRET,
 };
 
 function errorMessage(source: Record<string, string | undefined>): string {
@@ -53,6 +57,7 @@ describe('env validation', () => {
         trustedOrigins: ['https://app.example', 'https://b.example'],
         logLevel: 'warn',
         authRateLimitEnabled: true,
+        apiProxySecret: PROXY_SECRET,
       });
     });
 
@@ -85,9 +90,26 @@ describe('env validation', () => {
 
   describe('edge cases', () => {
     it('treats empty optional variables as unset', () => {
-      const result = parseEnv({ ...VALID, GOOGLE_CLIENT_ID: '  ', SMTP_USER: '' });
+      const result = parseEnv({
+        ...VALID,
+        GOOGLE_CLIENT_ID: '  ',
+        SMTP_USER: '',
+        API_PROXY_SECRET: ' ',
+      });
       expect(result.ok && result.config.googleClientId).toBeUndefined();
       expect(result.ok && result.config.smtpUser).toBeUndefined();
+      expect(result.ok && result.config.apiProxySecret).toBeUndefined();
+    });
+
+    it.each(['development', 'test'])('leaves API_PROXY_SECRET optional in %s', (nodeEnv) => {
+      const result = parseEnv({ ...VALID, NODE_ENV: nodeEnv });
+      expect(result.ok).toBe(true);
+      expect(result.ok && result.config.apiProxySecret).toBeUndefined();
+    });
+
+    it('accepts API_PROXY_SECRET in development when it is long enough', () => {
+      const result = parseEnv({ ...VALID, API_PROXY_SECRET: PROXY_SECRET });
+      expect(result.ok && result.config.apiProxySecret).toBe(PROXY_SECRET);
     });
 
     it('falls back to WEB_ORIGIN when TRUSTED_ORIGINS has no entries', () => {
@@ -223,15 +245,44 @@ describe('env validation', () => {
       },
     );
 
+    it('fails in production without API_PROXY_SECRET, and names it', () => {
+      const message = errorMessage({
+        ...VALID,
+        ...PRODUCTION_ORIGINS,
+        API_PROXY_SECRET: undefined,
+      });
+      expect(message).toContain('(1 problem)');
+      expect(message).toContain('Missing: required in production');
+      expect(message).toContain('→ at API_PROXY_SECRET');
+    });
+
+    it.each(['development', 'production'])(
+      'rejects a short API_PROXY_SECRET in %s without echoing the value',
+      (nodeEnv) => {
+        const secret = 'short-proxy-secret-value';
+        const message = errorMessage({
+          ...VALID,
+          ...(nodeEnv === 'production' ? PRODUCTION_ORIGINS : {}),
+          NODE_ENV: nodeEnv,
+          API_PROXY_SECRET: secret,
+        });
+        expect(message).toContain('(1 problem)');
+        expect(message).toContain('Too short: use a random string of at least 32 characters');
+        expect(message).toContain('→ at API_PROXY_SECRET');
+        expect(message).not.toContain(secret);
+      },
+    );
+
     it('names every missing origin variable in production alongside other problems', () => {
       const message = errorMessage({ NODE_ENV: 'production' });
-      expect(message).toContain('(5 problems)');
+      expect(message).toContain('(6 problems)');
       for (const name of [
         'DATABASE_URL',
         'BETTER_AUTH_SECRET',
         'WEB_ORIGIN',
         'BETTER_AUTH_URL',
         'TRUSTED_ORIGINS',
+        'API_PROXY_SECRET',
       ]) {
         expect(message).toContain(`→ at ${name}`);
       }

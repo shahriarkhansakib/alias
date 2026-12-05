@@ -120,12 +120,18 @@ const EnvSchema = z
     GOOGLE_CLIENT_ID: optionalNonEmptyString,
     GOOGLE_CLIENT_SECRET: optionalNonEmptyString,
     AUTH_RATE_LIMIT_ENABLED: booleanFlagSchema,
+    // Shared with the web app's proxy; proves a request's x-alias-client-ip comes from it.
+    // Required in production (requireProductionProxySecret). Messages never include the value.
+    API_PROXY_SECRET: optionalNonEmptyString.pipe(
+      z.string().min(32, 'Too short: use a random string of at least 32 characters').optional(),
+    ),
     LOG_LEVEL: z
       .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
       .default('info'),
   })
   // `when` runs this even when another variable failed, so the report lists every problem at once.
-  .superRefine(requireProductionOrigins, { when: () => true });
+  .superRefine(requireProductionOrigins, { when: () => true })
+  .superRefine(requireProductionProxySecret, { when: () => true });
 
 /** Where the web app runs locally; the default for the three origin variables outside production. */
 export const LOCAL_WEB_ORIGIN = 'http://localhost:3000';
@@ -187,6 +193,24 @@ function requireProductionOrigins(
 }
 
 /**
+ * In production, `API_PROXY_SECRET` must be set: without it the API cannot tell the web proxy from
+ * a direct caller, so it never learns the visitor's IP and rate limits share Vercel's buckets.
+ */
+function requireProductionProxySecret(
+  data: { NODE_ENV?: unknown; API_PROXY_SECRET?: unknown },
+  ctx: z.RefinementCtx,
+): void {
+  if (data.NODE_ENV === 'production' && data.API_PROXY_SECRET === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['API_PROXY_SECRET'],
+      message:
+        'Missing: required in production; set the same random string (at least 32 characters) on the API and the web app',
+    });
+  }
+}
+
+/**
  * True for a parseable URL that is not https. An unparseable value is false: Zod has already
  * reported it as invalid, so it is not reported twice.
  */
@@ -220,6 +244,8 @@ export interface AppEnvConfig {
   googleClientId?: string;
   googleClientSecret?: string;
   authRateLimitEnabled: boolean;
+  /** `API_PROXY_SECRET`: the web proxy's shared secret. Always set in production. */
+  apiProxySecret?: string;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
 }
 
@@ -301,6 +327,7 @@ function toAppEnvConfig(parsed: z.output<typeof EnvSchema>): AppEnvConfig {
     googleClientId: parsed.GOOGLE_CLIENT_ID,
     googleClientSecret: parsed.GOOGLE_CLIENT_SECRET,
     authRateLimitEnabled: parsed.AUTH_RATE_LIMIT_ENABLED ?? parsed.NODE_ENV === 'production',
+    apiProxySecret: parsed.API_PROXY_SECRET,
     logLevel: parsed.LOG_LEVEL,
   };
 }
