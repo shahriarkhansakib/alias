@@ -13,13 +13,18 @@
  *   git push --no-verify, git commit --no-verify / -n, core.hooksPath, HUSKY=0
  *   git rebase, git pull --rebase, git reset --hard
  *   git switch --discard-changes / -f / --force, git branch -D / -f / --force / -M / -C
- *   git config / git -c for core.hooksPath, alias.*, pull.rebase and push settings
+ *   git checkout, git checkout-index, git read-tree, git update-ref (every form)
+ *   git restore without --staged or with --worktree / -W, git clean other than a dry run (-n)
+ *   git stash drop / clear, git reflog other than show / list / exists, git prune, git gc --prune
+ *   git config / git -c for core.hooksPath, alias.*, pull.rebase, push settings and the
+ *   gc.pruneExpire / gc.reflogExpire settings
  *   gh pr merge, gh pr ready, gh pr review --approve
  *   gh api .../merge, .../merges, .../ready_for_review, approving reviews, graphql mutations
  *
  * Fail closed: a git or gh command that cannot be checked (unparseable, or whose options or
- * refspecs are built at run time) is blocked, and so is a shell that reads its script from
- * stdin, `eval`, `bash -c` or `iex` with a run-time payload, or `xargs` feeding git or gh.
+ * refspecs are built at run time, or that has a global git option it does not know) is blocked,
+ * and so is a shell that reads its script from stdin, `eval`, `bash -c` or `iex` with a run-time
+ * payload, or `xargs` feeding git or gh.
  * Fail open: a malformed hook payload is allowed, with a warning on stderr.
  *
  * It is a best-effort speed bump, not a security boundary (a git alias set up earlier, a script
@@ -433,6 +438,10 @@ const FORBIDDEN_CONFIG = [
     /^(push\.default|remote\..+\.push|remote\..+\.mirror)$/i,
     'changing what git push sends is forbidden',
   ],
+  [
+    /^gc\.(.+\.)?(pruneexpire|reflogexpire|reflogexpireunreachable)$/i,
+    'changing when git gc prunes objects or expires the reflog is forbidden (it removes the way to recover lost commits)',
+  ],
 ];
 
 const configKeyReason = (key) => FORBIDDEN_CONFIG.find(([re]) => re.test(key))?.[1] ?? null;
@@ -623,6 +632,39 @@ function analyzePwsh(args, name, ctx) {
   return mentionsGitOrGh(ctx.top) ? `${name} reading commands from stdin ${RUNTIME}` : null;
 }
 
+/** git's global options that take the next word as their value (besides -C and -c). */
+const GIT_VALUED_OPTIONS = new Set([
+  '--git-dir',
+  '--work-tree',
+  '--namespace',
+  '--attr-source',
+  '--shallow-file',
+]);
+/** git's global options that take no value. Any other option without `=` fails closed. */
+const GIT_FLAG_OPTIONS = new Set([
+  '-p',
+  '-P',
+  '-v',
+  '-h',
+  '--paginate',
+  '--no-pager',
+  '--bare',
+  '--no-replace-objects',
+  '--no-lazy-fetch',
+  '--no-optional-locks',
+  '--no-advice',
+  '--literal-pathspecs',
+  '--glob-pathspecs',
+  '--noglob-pathspecs',
+  '--icase-pathspecs',
+  '--exec-path',
+  '--html-path',
+  '--man-path',
+  '--info-path',
+  '--version',
+  '--help',
+]);
+
 function analyzeGit(args, ctx) {
   let i = 0;
   let dir = null;
@@ -637,10 +679,13 @@ function analyzeGit(args, ctx) {
       const reason = configKeyReason(setting.split('=')[0]);
       if (reason) return reason;
       i += t.includes('=') ? 1 : 2;
-    } else if (['--git-dir', '--work-tree', '--namespace'].includes(t)) {
+    } else if (GIT_VALUED_OPTIONS.has(t)) {
       i += 2;
-    } else {
+    } else if (t.includes('=') || GIT_FLAG_OPTIONS.has(t)) {
       i++;
+    } else {
+      // An unknown option could take the next word as its value, hiding the real subcommand.
+      return `git option ${t} is not known to agent-guard, so this command cannot be checked`;
     }
   }
   const sub = args[i];
@@ -679,6 +724,25 @@ function analyzeGit(args, ctx) {
       return analyzeSwitch(rest);
     case 'branch':
       return analyzeBranch(rest);
+    case 'checkout':
+      return CHECKOUT;
+    case 'checkout-index':
+    case 'read-tree':
+      return `\`git ${sub.text}\` is forbidden in every form: it can overwrite uncommitted work`;
+    case 'update-ref':
+      return UPDATE_REF;
+    case 'restore':
+      return analyzeRestore(rest);
+    case 'clean':
+      return analyzeClean(rest);
+    case 'stash':
+      return analyzeStash(rest);
+    case 'reflog':
+      return analyzeReflog(rest);
+    case 'prune':
+      return `\`git prune\` is forbidden: ${UNRECOVERABLE}`;
+    case 'gc':
+      return analyzeGc(rest);
     default:
       return null;
   }
@@ -747,6 +811,115 @@ function analyzeBranch(rest) {
           break;
         }
       }
+    }
+  }
+  return null;
+}
+
+const CHECKOUT =
+  '`git checkout` is forbidden in every form: it can throw away uncommitted work; use `git switch` for branches and `git restore --staged` to unstage';
+const UPDATE_REF =
+  '`git update-ref` is forbidden in every form: it can delete or move a ref, and with it the only pointer to commits';
+const RESTORE =
+  '`git restore` is allowed only with `--staged` and without `--worktree` / `-W`: anything else throws away uncommitted work';
+const CLEAN =
+  '`git clean` is allowed only as a dry run (`-n` / `--dry-run`) without `-f`: it deletes untracked files for good';
+const STASH = '`git stash drop` / `clear` is forbidden: it throws away stashed work';
+const UNRECOVERABLE =
+  'it removes the reflog entries or unreachable objects that are the only way to recover lost commits';
+
+/** `git restore`: allowed only when it unstages (`--staged`) and never touches the worktree. */
+function analyzeRestore(rest) {
+  const valued = ['--source', '--conflict', '--pathspec-from-file'];
+  let staged = false;
+  let worktree = false;
+  for (let k = 0; k < rest.length; k++) {
+    const t = rest[k].text;
+    if (t === '--' || t === '--end-of-options') break;
+    if (runtimeOption(rest[k])) return `this git restore ${RUNTIME}`;
+    if (t.startsWith('--')) {
+      const name = t.split('=')[0];
+      if (abbrev(name, '--staged', 4)) staged = true;
+      else if (abbrev(name, '--no-staged', 6)) staged = false;
+      else if (abbrev(name, '--worktree', 3)) worktree = true;
+      else if (valued.some((v) => abbrev(name, v, 4)) && !t.includes('=')) k++;
+    } else if (t.startsWith('-') && t.length > 1) {
+      for (let j = 1; j < t.length; j++) {
+        if (t[j] === 'S') staged = true;
+        else if (t[j] === 'W') worktree = true;
+        else if (t[j] === 's') {
+          if (j === t.length - 1) k++; // -s <tree>; in -sHEAD the rest is the value
+          break;
+        }
+      }
+    }
+  }
+  return staged && !worktree ? null : RESTORE;
+}
+
+/** `git clean`: allowed only as a dry run, and never with `-f` anywhere. */
+function analyzeClean(rest) {
+  let dryRun = false;
+  for (let k = 0; k < rest.length; k++) {
+    const t = rest[k].text;
+    if (t === '--' || t === '--end-of-options') break;
+    if (runtimeOption(rest[k])) return `this git clean ${RUNTIME}`;
+    if (t.startsWith('--')) {
+      const name = t.split('=')[0];
+      if (abbrev(name, '--force', 3)) return CLEAN;
+      if (abbrev(name, '--dry-run', 3)) dryRun = true;
+      else if (abbrev(name, '--no-dry-run', 6)) dryRun = false;
+      else if (abbrev(name, '--exclude', 3) && !t.includes('=')) k++;
+    } else if (t.startsWith('-') && t.length > 1) {
+      for (let j = 1; j < t.length; j++) {
+        if (t[j] === 'f') return CLEAN;
+        if (t[j] === 'n') dryRun = true;
+        else if (t[j] === 'e') {
+          if (j === t.length - 1) k++; // -e <pattern>; in -efoo the rest is the value
+          break;
+        }
+      }
+    }
+  }
+  return dryRun ? null : CLEAN;
+}
+
+/** `git stash`: git reads only the first argument as the subcommand (an option means push). */
+function analyzeStash(rest) {
+  const first = rest[0];
+  if (!first) return null;
+  if (runtimeOption(first)) return `this git stash ${RUNTIME}`;
+  return first.text === 'drop' || first.text === 'clear' ? STASH : null;
+}
+
+/**
+ * `git reflog`: only `show`, `list` and `exists` are allowed, or a ref (which means show).
+ * Any other word that looks like a subcommand is blocked, so a subcommand added by a later git
+ * (as `drop` was in 2.51) is not let through.
+ */
+function analyzeReflog(rest) {
+  for (const w of rest) {
+    if (w.text === '--' || w.text === '--end-of-options') return null;
+    if (runtimeOption(w)) return `this git reflog ${RUNTIME}`;
+    if (w.text.startsWith('-')) continue;
+    if (['show', 'list', 'exists'].includes(w.text)) return null;
+    if (['expire', 'delete', 'drop'].includes(w.text)) {
+      return `\`git reflog ${w.text}\` is forbidden: ${UNRECOVERABLE}`;
+    }
+    return /^[a-z][a-z-]*$/.test(w.text)
+      ? `\`git reflog ${w.text}\` is not known to agent-guard; use \`git reflog show <ref>\``
+      : null;
+  }
+  return null;
+}
+
+/** `git gc`: allowed with its default expiry, blocked with `--prune` in any form. */
+function analyzeGc(rest) {
+  for (const w of rest) {
+    if (w.text === '--' || w.text === '--end-of-options') break;
+    if (runtimeOption(w)) return `this git gc ${RUNTIME}`;
+    if (abbrev(w.text.split('=')[0], '--prune', 3)) {
+      return `\`git gc --prune\` is forbidden: ${UNRECOVERABLE}`;
     }
   }
   return null;

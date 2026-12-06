@@ -76,13 +76,22 @@ isolation for shell commands) with the unsandboxed retry turned off.
   `gh pr merge`, `gh pr ready`, `gh pr review … --approve`, `gh api …merge…`, force-pushes
   (`--force`, `-f`, `--mirror`, `+refspec`), pushes to `main`, `git push --delete`/`-d`/`:branch`,
   `--no-verify` on push and commit, `git rebase`, `git pull --rebase`, `git reset --hard`,
-  `git switch --discard-changes` / `-f` / `--force`, `git branch -D` / `-f` / `--force`. The hook
-  also blocks `git branch -M` / `-C`. PowerShell rules match without regard to case, so
-  `PowerShell(git branch -D*)` also denies the safe `git branch -d` from the PowerShell tool
-  (checked live); use the Bash tool for it, where rules are case-sensitive.
-  For `git commit`, the deny rules match `--no-verify` / `-n` only right after `commit`: a
-  pattern like `git commit * -n*` would also match the commit message text and block ordinary
-  commits. The hook catches the flag in any other position.
+  `git switch --discard-changes` / `-f` / `--force`, `git branch -D` / `-f` / `--force`,
+  `git checkout` and `git update-ref` (every form), `git checkout-index…`, `git read-tree…`,
+  `git restore .` / `-- …` / `-W` / `--worktree`, `git clean -f` / `--force` (separate flag),
+  `git stash drop` / `clear`, `git reflog expire` / `delete` / `drop`, `git prune`,
+  `git gc --prune`. The hook also blocks `git branch -M` / `-C`, and what prefix rules cannot
+  express: `git restore` without `--staged` (a deny rule for plain `git restore <path>` would
+  also deny `git restore --staged`), `-f` inside a `git clean` cluster (`-xdf`), `git clean`
+  without a dry run, any other `git reflog` subcommand except `show` / `list` / `exists` (so one
+  a later git adds, as 2.51 added `drop`), and `git -c` / `git config` for `gc.pruneExpire` /
+  `gc.reflogExpire`. A global git option it does not know (`git --attr-source HEAD checkout .`
+  hides the subcommand behind the option's value) makes it fail closed. PowerShell rules match
+  without regard to case, so `PowerShell(git branch -D*)` also denies the safe `git branch -d`
+  from the PowerShell tool (checked live); use the Bash tool for it, where rules are
+  case-sensitive. For `git commit`, the deny rules match `--no-verify` / `-n` only right after
+  `commit`: a pattern like `git commit * -n*` would also match the commit message text and block
+  ordinary commits. The hook catches the flag in any other position.
 - `hooks.PreToolUse` runs `node "$CLAUDE_PROJECT_DIR/scripts/agent-guard.mjs"` before every Bash
   and PowerShell command. It parses the full command line: chains, `{ }` groups and script blocks,
   `if`/`for`/`while` bodies, subshells, `$(...)`, backticks, heredocs, `bash -c`, `pwsh -Command` /
@@ -110,6 +119,14 @@ another repository before a bare `git push` (the branch is read from the session
 `push.default` or `remote.<name>.push` settings that were set before the session. **The real
 enforcement is GitHub's `protect-main` ruleset** (PR required, `verify` must pass, squash only,
 linear history, no force push, no deletion, no bypass).
+
+The hook blocks the discarding git commands we know of. Git has many plumbing commands that write
+refs or the working tree (#16 found `update-ref`, `checkout-index` and `read-tree`), so a denylist
+will keep finding new ones; an allowlist of git subcommands for agents is the stronger design if
+this list keeps growing. Known discarding commands not blocked yet: `git rm -f` (deletes files
+with uncommitted changes), `git repack -a -d` / `-A -d --unpack-unreachable=now` (drops
+unreachable objects like `git prune`), and `git stash export --to-ref` (can overwrite a ref; the
+ref's reflog can recover it).
 
 ## What each tool reads
 

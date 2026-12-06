@@ -102,6 +102,48 @@ describe('happy paths', () => {
     });
   });
 
+  describe('commands that discard uncommitted or unreachable work (#16)', () => {
+    it.each([
+      'git restore --staged apps/api/src/app.ts',
+      'git restore -S .',
+      'git clean -n',
+      'git clean --dry-run -d',
+      'git stash',
+      'git stash push -m wip',
+      'git stash list',
+      'git stash pop',
+      'git switch x',
+      'git reflog',
+      'git reflog show feat/1-x',
+      'git gc',
+      'git gc --no-prune',
+    ])('allows %s', (command) => {
+      expect(bash(command)).toEqual({ allowed: true });
+    });
+
+    it.each([
+      ['git checkout main', 'git switch'],
+      ['git checkout -- .', 'git switch'],
+      ['git restore .', 'only with `--staged`'],
+      ['git clean -fd', 'dry run'],
+      ['git stash drop', 'stashed work'],
+      ['git stash clear', 'stashed work'],
+      ['git update-ref -d refs/heads/x', 'every form'],
+      ['git update-ref refs/heads/x HEAD', 'every form'],
+      ['git checkout-index -f -a', 'every form'],
+      ['git read-tree -u --reset HEAD', 'every form'],
+      ['git reflog expire --expire=now --all', 'recover lost commits'],
+      ['git reflog delete HEAD@{1}', 'recover lost commits'],
+      ['git reflog drop --all', 'recover lost commits'],
+      ['git prune', 'recover lost commits'],
+      ['git gc --prune=now', 'recover lost commits'],
+    ])('blocks %s', (command, why) => {
+      const result = bash(command);
+      expect(result.allowed).toBe(false);
+      expect(result.reason).toContain(why);
+    });
+  });
+
   it('runHook allows a normal command with exit code 0', () => {
     expect(runHook(payload('git commit -m x'), { currentBranch: () => 'feat/1-x' })).toEqual({
       exitCode: 0,
@@ -276,6 +318,113 @@ describe('edge cases', () => {
     },
   );
 
+  describe('commands that discard uncommitted or unreachable work (#16)', () => {
+    it.each([
+      // the worktree flag wins over --staged
+      'git restore --staged --worktree x',
+      'git restore -SW x',
+      'git restore -WS x',
+      'git restore --staged --work x',
+      'git restore --staged --no-staged x',
+      'git restore --source HEAD x',
+      'git restore -p x',
+      'git restore -- x',
+      // force anywhere, in clusters, abbreviated, or no dry run at all
+      'git clean -xdf',
+      'git clean -d -f',
+      'git clean --forc',
+      'git clean -nf',
+      'git clean -n --force',
+      'git clean -d',
+      'git clean -i',
+      'git clean -n --no-dry-run',
+      'git -c clean.requireForce=false clean -d',
+      // every form
+      'git checkout',
+      'git checkout -B feat/1-x',
+      'git checkout -f',
+      'git checkout HEAD~1 -- apps/web',
+      'git update-ref refs/heads/tmp 0000000000000000000000000000000000000000',
+      'git update-ref --stdin',
+      'git -C x checkout-index -fa',
+      'git read-tree HEAD',
+      'git prune -n',
+      'git gc --prune',
+      'git gc --pru=now',
+      'git gc --aggressive --prune=now',
+      'git -c gc.reflogExpire=now gc',
+      'git -c gc.pruneExpire=now gc',
+      'git -c gc.refs/stash.reflogExpireUnreachable=now gc',
+      'git config gc.reflogExpire now',
+      // positions, chains, nested shells
+      'git -C apps/web clean -fd',
+      'git status && git stash drop',
+      'pnpm lint; git restore .',
+      'bash -c "git checkout ."',
+      'bash -c "git read-tree -u --reset HEAD"',
+      "sh -c 'git stash clear'",
+      'echo $(git clean -fdx)',
+      'git stash drop stash@{0}',
+      // after --end-of-options, -S and -n are pathspecs, not the flags that make it safe
+      'git restore --end-of-options -S x',
+      'git -c clean.requireForce=false clean --end-of-options -n',
+      // a global option whose value would otherwise be read as the subcommand
+      'git --attr-source HEAD checkout .',
+      'git --attr-source HEAD clean -fdx',
+      'git --shallow-file x stash drop',
+      'git --some-future-option x status',
+      // reflog subcommands other than show / list / exists, including ones git adds later
+      'git reflog write HEAD x y msg',
+      'git reflog some-new-subcommand',
+      'git reflog main', // a lowercase ref looks like a subcommand: write `git reflog show main`
+    ])('blocks %s', (command) => {
+      expect(bash(command).allowed).toBe(false);
+    });
+
+    it.each([
+      'git restore .',
+      'git clean -fd',
+      'git checkout main',
+      'git stash drop',
+      'git -C apps/web checkout-index -fa',
+      'git status; git update-ref -d refs/heads/x',
+    ])('blocks PowerShell %s', (command) => {
+      expect(pwsh(command).allowed).toBe(false);
+    });
+
+    it.each([
+      // option values and look-alikes
+      'git restore --staged --source HEAD~1 apps/web',
+      'git restore -s HEAD --staged x',
+      'git restore -sW --staged x',
+      'git restore --staged -- "$f"',
+      'git clean -e f -n',
+      'git clean -nefoo',
+      'git clean -n -- -f', // the hook allows it; the `git clean * -f*` deny rule still denies it
+      'git restore --st x',
+      'git clean --dry',
+      'git stash -m drop',
+      'git stash --message="$m"',
+      'git reflog HEAD',
+      'git reflog show --all',
+      'git reflog list',
+      'git --no-pager log --oneline -3',
+      'git --attr-source=HEAD status',
+      'git --git-dir .git --work-tree . status',
+      'git stash push -m "git stash drop"',
+      'git stash show -p stash@{0}',
+      'git stash apply',
+      'git stash branch feat/2-y',
+      'git reflog show --date=iso expire',
+      'git reflog exists HEAD',
+      'git gc --auto',
+      'git prune-packed',
+      'git commit -m "docs: never run git checkout or git clean -fd"',
+    ])('allows %s', (command) => {
+      expect(bash(command)).toEqual({ allowed: true });
+    });
+  });
+
   it('blocks a bare push or a push of HEAD when the branch cannot be read', () => {
     expect(bash('git push', null).allowed).toBe(false);
     expect(bash('git push origin HEAD', null).allowed).toBe(false);
@@ -374,6 +523,17 @@ describe('error cases', () => {
     'git switch $FLAG main',
     'git branch "$OPT" feat/1-x',
   ])('fails closed on a branch command built at run time: %s', (command) => {
+    expect(bash(command).allowed).toBe(false);
+  });
+
+  it.each([
+    'git clean $FLAGS',
+    'git stash $(echo drop)',
+    'git restore "$OPT" x',
+    'git restore --staged "$f"',
+    'git reflog $(echo expire) --all',
+    'git gc $OPTS',
+  ])('fails closed on a discarding command built at run time: %s', (command) => {
     expect(bash(command).allowed).toBe(false);
   });
 
